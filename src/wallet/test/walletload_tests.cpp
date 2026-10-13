@@ -5,12 +5,16 @@
 #include <interfaces/chain.h>
 #include <node/blockstorage.h>
 #include <node/context.h>
+#include <outputtype.h>
+#include <script/standard.h>
+#include <support/allocators/secure.h>
 #include <test/util/setup_common.h>
 #include <util/check.h>
 #include <util/system.h>
 #include <util/translation.h>
 #include <validation.h>
 #include <validationinterface.h>
+#include <wallet/scriptpubkeyman.h>
 #include <wallet/wallet.h>
 
 #include <boost/test/unit_test.hpp>
@@ -27,7 +31,7 @@ struct WalletLoadTestingSetup : public TestChain100Setup {
         gArgs.ForceSetArg("-keypool", "3");
     }
 
-    std::shared_ptr<CWallet> Create(const std::string& name)
+    std::shared_ptr<CWallet> Create(const std::string& name, const SecureString& passphrase = "")
     {
         DatabaseOptions options;
         DatabaseStatus status;
@@ -35,16 +39,16 @@ struct WalletLoadTestingSetup : public TestChain100Setup {
         bilingual_str error;
         std::vector<bilingual_str> warnings;
         options.require_create = true;
+        options.create_passphrase = passphrase;
         std::shared_ptr<CWallet> wallet = CreateWallet(*m_node.chain, name, /* load_on_start */ std::nullopt, options, walletoptions, status, error, warnings);
         BOOST_REQUIRE_MESSAGE(wallet, error.original);
         return wallet;
     }
 
-    std::shared_ptr<CWallet> Load(const std::string& name, bilingual_str& error)
+    std::shared_ptr<CWallet> Load(const std::string& name, bilingual_str& error, std::vector<bilingual_str>& warnings)
     {
         DatabaseOptions options;
         DatabaseStatus status;
-        std::vector<bilingual_str> warnings;
         options.require_existing = true;
         return LoadWallet(*m_node.chain, name, /* load_on_start */ std::nullopt, options, status, error, warnings);
     }
@@ -59,6 +63,40 @@ struct WalletLoadTestingSetup : public TestChain100Setup {
 } // namespace
 
 BOOST_FIXTURE_TEST_SUITE(walletload_tests, WalletLoadTestingSetup)
+
+// A wallet with a plain HD seed whose keys are encrypted is locked when it is
+// loaded, and the seed cannot be read then. It is still an HD wallet with the
+// seed it had, it loads without a warning, and once unlocked it derives keys.
+BOOST_AUTO_TEST_CASE(encrypted_wallet_keeps_its_hd_seed_when_loaded)
+{
+    std::shared_ptr<CWallet> wallet = Create("encrypted", "passphrase");
+    const CKeyID seed_id = Assert(wallet->GetLegacyScriptPubKeyMan())->GetHDChain().seed_id;
+    BOOST_CHECK(!seed_id.IsNull());
+    Unload(std::move(wallet));
+
+    bilingual_str error;
+    std::vector<bilingual_str> warnings;
+    wallet = Load("encrypted", error, warnings);
+    BOOST_REQUIRE_MESSAGE(wallet, error.original);
+    const std::string warning{warnings.empty() ? "" : warnings[0].original};
+    BOOST_CHECK_MESSAGE(warnings.empty(), warning);
+    BOOST_CHECK(wallet->IsLocked());
+    LegacyScriptPubKeyMan& spk_man = *Assert(wallet->GetLegacyScriptPubKeyMan());
+    BOOST_CHECK(spk_man.IsHDEnabled());
+    BOOST_CHECK(spk_man.GetHDChain().seed_id == seed_id);
+
+    // More addresses than the key pool holds: the rest are derived.
+    BOOST_REQUIRE(wallet->Unlock("passphrase"));
+    BOOST_CHECK(wallet->TopUpKeyPool());
+    for (int i = 0; i < 6; ++i) {
+        CTxDestination dest;
+        std::string failure;
+        BOOST_REQUIRE_MESSAGE(wallet->GetNewDestination(OutputType::LEGACY, "", dest, failure), failure);
+        LOCK(spk_man.cs_KeyStore);
+        BOOST_CHECK(spk_man.mapKeyMetadata.at(ToKeyID(std::get<PKHash>(dest))).hd_seed_id == seed_id);
+    }
+    Unload(std::move(wallet));
+}
 
 // A wallet whose load fails after it has been attached to the chain is
 // released: it is not left behind holding its file, so that the next attempt
@@ -76,7 +114,8 @@ BOOST_AUTO_TEST_CASE(wallet_that_fails_to_load_is_released)
 
     for (int attempt = 0; attempt < 2; ++attempt) {
         bilingual_str error;
-        BOOST_CHECK(!Load("rescan_fails", error));
+        std::vector<bilingual_str> warnings;
+        BOOST_CHECK(!Load("rescan_fails", error, warnings));
         BOOST_CHECK_MESSAGE(error.original.find("Failed to rescan the wallet during initialization") != std::string::npos, error.original);
         BOOST_CHECK(!GetWallet("rescan_fails"));
     }
