@@ -151,6 +151,8 @@ private:
     GUIUtil::ClickableLabel* walletstakingStatusControl = nullptr;
     GUIUtil::ClickableLabel* nodestakingStatusControl = nullptr;
     QLabel* imageLogo = nullptr;
+    //! Whether the logo is redrawn when the window changes screen
+    bool m_logo_follows_screen{false};
     QLabel* progressBarLabel = nullptr;
     GUIUtil::ClickableProgressBar* progressBar = nullptr;
     QProgressDialog* progressDialog = nullptr;
