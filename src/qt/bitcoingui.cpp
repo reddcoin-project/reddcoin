@@ -1011,7 +1011,9 @@ QPixmap BitcoinGUI::createLogo()
     const int name_height{20};
     const QSize name_size(name_source.width() * name_height / name_source.height(), name_height);
     const int gap{6};
-    QPixmap logo(QSize(icon_size.width() + gap + name_size.width(), icon_size.height()) * dpr);
+    // Space before the first tab, which the label would otherwise touch.
+    const int trailing_space{12};
+    QPixmap logo(QSize(icon_size.width() + gap + name_size.width() + trailing_space, icon_size.height()) * dpr);
     logo.setDevicePixelRatio(dpr);
     logo.fill(Qt::transparent);
 
