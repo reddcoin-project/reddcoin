@@ -76,11 +76,15 @@ License: Expat
 Comment: Modifications of Stephen Hutchings' Typicons
 
 Files: src/qt/res/icons/bitcoin.*
+       src/qt/res/icons/bitcoin_testnet.ico
        share/pixmaps/bitcoin*
-       src/qt/res/src/bitcoin.svg
-Copyright: Bitboy, Jonas Schnelli
-License: public-domain
-Comment: Site: https://bitcointalk.org/?topic=1756.0
+       src/qt/res/src/reddcoin.svg
+       src/qt/res/src/reddcoin-wordmark.svg
+       src/qt/res/images/logo.png
+       src/qt/res/images/logo_dark.png
+Copyright: The Reddcoin Core developers
+License: Expat
+Comment: Rendered from the SVG sources by contrib/devtools/render-icons.py.
 
 Files: src/qt/res/icons/proxy.png
        src/qt/res/src/proxy.svg

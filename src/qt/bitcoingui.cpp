@@ -720,7 +720,6 @@ void BitcoinGUI::createToolBars()
         imageLogo = new QLabel();
         imageLogo->setPixmap(createLogo());
         imageLogo->setObjectName("logo");
-        imageLogo->setMaximumWidth(100);
 
         QToolBar *toolbar = addToolBar(tr("Tabs toolbar"));
         appToolBar = toolbar;
@@ -998,12 +997,21 @@ void BitcoinGUI::setWalletActionsEnabled(bool enabled)
 
 QPixmap BitcoinGUI::createLogo()
 {
-    // The app icon and the name, side by side, as the first element on the
-    // toolbar. Drawn at the screen's pixel ratio: a pixmap of 120x32 device
-    // pixels is stretched, and blurred, under display scaling.
+    // The app icon and the ReddCoin wordmark, side by side, as the first
+    // element on the toolbar. Drawn at the screen's pixel ratio: a pixmap of
+    // device pixels is stretched, and blurred, under display scaling.
     const qreal dpr{devicePixelRatioF()};
-    const QSize logo_size(120, 32);
-    QPixmap logo(logo_size * dpr);
+
+    // The wordmark is two-tone, "Redd" in red and "Coin" in black; on a dark
+    // theme "Coin" is white, from a second image.
+    const bool dark_theme{palette().color(QPalette::WindowText).lightness() > palette().color(QPalette::Window).lightness()};
+    const QImage name_source(dark_theme ? QStringLiteral(":/images/logo_dark") : QStringLiteral(":/images/logo"));
+
+    const QSize icon_size(32, 32);
+    const int name_height{20};
+    const QSize name_size(name_source.width() * name_height / name_source.height(), name_height);
+    const int gap{6};
+    QPixmap logo(QSize(icon_size.width() + gap + name_size.width(), icon_size.height()) * dpr);
     logo.setDevicePixelRatio(dpr);
     logo.fill(Qt::transparent);
 
@@ -1014,13 +1022,12 @@ QPixmap BitcoinGUI::createLogo()
         return scaled;
     };
     const QIcon& app_icon{m_network_style->getAppIcon()};
-    const QSize icon_size(32, 32);
     const QImage icon{device_scaled(app_icon.pixmap(app_icon.actualSize(QSize(1024, 1024))).toImage(), icon_size)};
-    const QImage name{device_scaled(platformStyle->SingleColorImage(QStringLiteral(":/images/logo")), QSize(54, 32))};
+    const QImage name{device_scaled(name_source, name_size)};
 
     QPainter pixPaint(&logo);
     pixPaint.drawImage(QPoint(0, 0), icon);
-    pixPaint.drawImage(QPoint(icon_size.width() + 1, 0), name);
+    pixPaint.drawImage(QPoint(icon_size.width() + gap, (icon_size.height() - name_height) / 2), name);
 
     return logo;
 }
