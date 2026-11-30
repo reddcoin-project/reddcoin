@@ -94,6 +94,7 @@
     </qresource>
     <qresource prefix="/images">
         <file alias="logo">res/images/logo.png</file>
+        <file alias="logo_dark">res/images/logo_dark.png</file>
     </qresource>
     <qresource prefix="/fonts">
         <file alias="monospace">res/fonts/RobotoMono-Bold.ttf</file>
