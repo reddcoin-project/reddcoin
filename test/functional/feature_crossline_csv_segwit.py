@@ -13,10 +13,11 @@ the test is skipped. Four nodes:
   that are valid under the old rules but not the new ones, with generateblock.
 - node3: the other line's build, not upgraded: a follower, like a 4.22.9.x node
   on mainnet that has not upgraded.
-- node4: the v4.22.9.0 release, not upgraded, when it is in the previous-releases
-  directory (releases/v4.22.9/bin). It cannot stake on regtest, so it only follows
-  the chain and uses its wallet: it receives from develop and the line, and pays
-  them, before and after activation.
+- node4: a 4.22.9.x release, not upgraded: v4.22.9.0 from the previous-releases
+  directory (releases/v4.22.9/bin), or the release named by --release; without one
+  the test runs on four nodes. It follows the chain and uses its wallet: it
+  receives from develop and the line, and pays them, before and after activation.
+  It stakes only in the last phase, with node0's buried coinbase coins.
 
 Every node pins every deployment, because the regtest defaults differ between the
 lines (develop schedules CSV, SegWit and Taproot from 0, the line has them never
@@ -45,6 +46,11 @@ active). CLTV is scheduled on all four and Taproot is never active, as on mainne
   spend of its own bech32 coins carries a witness, is accepted everywhere, waits
   for activation like node0's, and is mined by the line after it. It accepts each
   block node3 accepts and follows the upgraded chain the same way.
+- The not-upgraded mempools refuse each rule-breaking transaction with the upgraded
+  nodes' reason, so an unmodified old staker never mines a block they reject.
+- An old staker after SegWit activation: the release stakes a block. It leaves the
+  witness spends out and is valid, but develop and the line keep only its header, because the release does not
+  advertise NODE_WITNESS. Stakers that do not upgrade have their blocks orphaned.
 """
 
 import os
@@ -80,7 +86,8 @@ NOT_UPGRADED = ["-vbparams=csv:-2:0", "-vbparams=segwit:-2:0"]
 # The relative lock (in blocks) used by the sequence-lock and OP_CSV cases.
 LOCK = 10
 CSV_SCRIPT = CScript([LOCK, OP_CHECKSEQUENCEVERIFY])
-# The release run as node4: v4.22.9.0, the first 4.22.9 release.
+# The release run as node4 by default: v4.22.9.0, the first 4.22.9 release. --release
+# picks another 4.22.9.x; the version is only used for the framework's feature checks.
 RELEASE = 4220900
 RELEASE_DIR = "v4.22.9"
 
@@ -89,8 +96,14 @@ FEE = Decimal("0.005")
 
 
 class CrossLineCsvSegwitTest(BitcoinTestFramework):
+    def add_options(self, parser):
+        parser.add_argument("--release", dest="release",
+                            help="Directory of the 4.22.9.x release to run as node4 (holding bin/reddcoind); "
+                                 "default <previous releases>/%s" % RELEASE_DIR)
+
     def set_test_params(self):
-        self.release_bin = os.path.join(self.options.previous_releases_path, RELEASE_DIR, "bin")
+        release = self.options.release or os.path.join(self.options.previous_releases_path, RELEASE_DIR)
+        self.release_bin = os.path.join(release, "bin")
         self.with_release = os.path.isfile(os.path.join(self.release_bin, "reddcoind"))
         self.num_nodes = 5 if self.with_release else 4
         self.setup_clean_chain = True
@@ -119,8 +132,7 @@ class CrossLineCsvSegwitTest(BitcoinTestFramework):
             binary_cli.append(os.path.join(self.release_bin, "reddcoin-cli"))
             versions.append(RELEASE)
         else:
-            self.log.info("No %s in %s: running without the release node",
-                          RELEASE_DIR, self.options.previous_releases_path)
+            self.log.info("No release at %s: running without the release node", self.release_bin)
         self.add_nodes(self.num_nodes, self.extra_args, binary=binary, binary_cli=binary_cli, versions=versions)
         self.start_nodes()
         for n in self.nodes:
@@ -263,6 +275,13 @@ class CrossLineCsvSegwitTest(BitcoinTestFramework):
         self.node2_connected = True
         self.sync_blocks()
 
+    def check_old_mempools(self, raw, reason, label):
+        """The not-upgraded nodes refuse raw by policy, with the upgraded nodes' reason: an
+        unmodified old staker never mines a block that the upgraded nodes reject."""
+        assert_equal(self.verdicts(raw, self.not_upgraded_followers), [reason] * len(self.not_upgraded_followers))
+        self.log.info("  the not-upgraded mempools (%s) refuse %s too",
+                      "line, release" if self.with_release else "line", label)
+
     def check_soft_fork_rejection(self, raws, label):
         """A block from node2 with raws: rejected by both upgraded nodes, accepted by node3,
         which then follows the upgraded chain."""
@@ -399,12 +418,14 @@ class CrossLineCsvSegwitTest(BitcoinTestFramework):
         verdicts = self.verdicts(unmet, [node0, node1])
         self.log.info("  unmet relative lock: develop %s, line %s", *verdicts)
         assert_equal(verdicts, ["non-BIP68-final", "non-BIP68-final"])
+        self.check_old_mempools(unmet, verdicts[0], "the unmet relative lock")
         self.check_soft_fork_rejection([unmet], "an unmet relative lock")
 
         csv_short = self.csv_spend(self.csv_outputs.pop(), LOCK // 2)
         verdicts = self.verdicts(csv_short, [node0, node1])
         self.log.info("  OP_CSV with nSequence below its argument: develop %s, line %s", *verdicts)
         assert verdicts[0] is not None and verdicts[1] is not None
+        self.check_old_mempools(csv_short, verdicts[0], "the short OP_CSV spend")
         self.check_soft_fork_rejection([csv_short], "an OP_CSV spend with too small an nSequence")
 
     def segwit_after_activation(self):
@@ -449,6 +470,7 @@ class CrossLineCsvSegwitTest(BitcoinTestFramework):
         verdicts = self.verdicts(empty, [node0, node1])
         self.log.info("  empty-witness spend: develop %s, line %s", *verdicts)
         assert verdicts[0] is not None and verdicts[1] is not None
+        self.check_old_mempools(empty, verdicts[0], "the empty-witness spend")
         self.check_soft_fork_rejection([empty], "an empty-witness spend")
 
     def release_wallet(self, label):
@@ -459,8 +481,11 @@ class CrossLineCsvSegwitTest(BitcoinTestFramework):
         node0, node1, node4 = self.nodes[0], self.nodes[1], self.nodes[4]
         self.sync_blocks(self.followers)
         before = node4.getbalance()
-        received = [node0.sendtoaddress(node4.getnewaddress("", "legacy"), 1000),
-                    node1.sendtoaddress(node4.getnewaddress("", "legacy"), 1000)]
+        # node1 holds node0's coinbase key too: let it see node0's payment before it picks
+        # its own coins, or both may spend the same coinbase output.
+        received = [node0.sendtoaddress(node4.getnewaddress("", "legacy"), 1000)]
+        self.sync_mempools([node0, node1, node4])
+        received.append(node1.sendtoaddress(node4.getnewaddress("", "legacy"), 1000))
         self.sync_mempools([node0, node1, node4])
         self.mine(node1)
         for txid in received:
@@ -518,6 +543,65 @@ class CrossLineCsvSegwitTest(BitcoinTestFramework):
             self.release_held = txid
             self.log.info("  its spend of its own bech32 coins is accepted everywhere and waits for activation")
 
+    def old_staker_after_segwit(self):
+        """A block staked by the release after SegWit activation: valid under the new rules,
+        but the upgraded nodes do not download it, because the release does not advertise
+        NODE_WITNESS. Stakers that do not upgrade have their blocks orphaned."""
+        if not self.with_release:
+            return
+        self.log.info("Old staker after SegWit activation")
+        node0, node1, node4 = self.nodes[0], self.nodes[1], self.nodes[4]
+        node4.importprivkey(node0.get_deterministic_priv_key().key, "coinbase", True)
+        # Witness spends in every mempool: one from develop and one from the release wallet.
+        txid = node1.sendtoaddress(node4.getnewaddress("", "bech32"), 300)
+        self.sync_mempools([node0, node1, node4])
+        self.mine(node0)
+        tx = node4.getrawtransaction(txid, True)
+        vout = next(o["n"] for o in tx["vout"] if o["value"] == 300)
+        raw = node4.createrawtransaction([{"txid": txid, "vout": vout}],
+                                         [{node0.getnewaddress("", "legacy"): Decimal(300) - FEE}])
+        witness = [node4.sendrawtransaction(node4.signrawtransactionwithwallet(raw)["hex"]),
+                   node0.sendrawtransaction(self.spend(node0, self.wpkh.pop()))]
+        legacy = node0.sendrawtransaction(self.spend(node0, self.legacy.pop()))
+        self.sync_mempools([node0, node1, node4])
+
+        tip = node0.getbestblockhash()
+        block_hash = None
+        for _ in range(10):
+            advance_time_for_pos(self.nodes, seconds=300)
+            try:
+                hashes = node4.generate(1)
+            except Exception as e:
+                self.log.debug("release staking attempt: %s", e)
+                continue
+            if hashes:
+                block_hash = hashes[0]
+                break
+        if block_hash is None:
+            raise AssertionError("the release did not stake a block in 10 attempts")
+        block = node4.getblock(block_hash)
+        assert legacy in block["tx"]
+        for txid in witness:
+            assert txid not in block["tx"], "the old staker included a witness spend"
+        self.log.info("  the old staker's block has the legacy spend and leaves the witness spends out")
+
+        def headers_only(node):
+            return any(t["hash"] == block_hash and t["status"] == "headers-only" for t in node.getchaintips())
+        for node in (node0, node1):
+            self.wait_until(lambda: headers_only(node))
+            assert_equal(node.getbestblockhash(), tip)
+        self.log.info("  develop and the line have its header but do not download the block")
+
+        # The block itself is valid under the new rules.
+        assert_equal(node0.submitblock(node4.getblock(block_hash, 0)), None)
+        assert_equal(node0.getbestblockhash(), block_hash)
+        self.sync_blocks(self.followers)
+        self.log.info("  submitted by hand, develop accepts it and the line gets it from develop")
+        advance_time_for_pos(self.nodes, seconds=120)
+        self.mine(node0)
+        for txid in witness:
+            assert txid in node0.getblock(node0.getbestblockhash())["tx"]
+
     def run_test(self):
         self.log.info("develop: %s, line: %s",
                       self.nodes[0].getnetworkinfo()["subversion"],
@@ -532,6 +616,7 @@ class CrossLineCsvSegwitTest(BitcoinTestFramework):
         self.csv_after_activation()
         self.segwit_after_activation()
         self.release_wallet("after activation")
+        self.old_staker_after_segwit()
         tip = self.nodes[0].getbestblockhash()
         for node in self.nodes:
             assert_equal(node.getbestblockhash(), tip)
