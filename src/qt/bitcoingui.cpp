@@ -720,7 +720,6 @@ void BitcoinGUI::createToolBars()
         imageLogo = new QLabel();
         imageLogo->setPixmap(createLogo());
         imageLogo->setObjectName("logo");
-        imageLogo->setMaximumWidth(100);
 
         QToolBar *toolbar = addToolBar(tr("Tabs toolbar"));
         appToolBar = toolbar;
@@ -998,23 +997,39 @@ void BitcoinGUI::setWalletActionsEnabled(bool enabled)
 
 QPixmap BitcoinGUI::createLogo()
 {
-    // add a label containing the merged AppIcon and Name as first element on toolbar
-    const QSize toolbarIconSize(120, 32);
-    QPixmap logo(toolbarIconSize);
+    // The app icon and the ReddCoin wordmark, side by side, as the first
+    // element on the toolbar. Drawn at the screen's pixel ratio: a pixmap of
+    // device pixels is stretched, and blurred, under display scaling.
+    const qreal dpr{devicePixelRatioF()};
+
+    // The wordmark is two-tone, "Redd" in red and "Coin" in black; on a dark
+    // theme "Coin" is white, from a second image.
+    const bool dark_theme{palette().color(QPalette::WindowText).lightness() > palette().color(QPalette::Window).lightness()};
+    const QImage name_source(dark_theme ? QStringLiteral(":/images/logo_dark") : QStringLiteral(":/images/logo"));
+
+    const QSize icon_size(32, 32);
+    const int name_height{20};
+    const QSize name_size(name_source.width() * name_height / name_source.height(), name_height);
+    const int gap{6};
+    // Space before the first tab, which the label would otherwise touch.
+    const int trailing_space{12};
+    QPixmap logo(QSize(icon_size.width() + gap + name_size.width() + trailing_space, icon_size.height()) * dpr);
+    logo.setDevicePixelRatio(dpr);
     logo.fill(Qt::transparent);
 
+    // Scale each source image straight to device pixels, keeping its aspect.
+    const auto device_scaled = [dpr](const QImage& image, const QSize& size) {
+        QImage scaled{image.scaled(size * dpr, Qt::KeepAspectRatio, Qt::SmoothTransformation)};
+        scaled.setDevicePixelRatio(dpr);
+        return scaled;
+    };
+    const QIcon& app_icon{m_network_style->getAppIcon()};
+    const QImage icon{device_scaled(app_icon.pixmap(app_icon.actualSize(QSize(1024, 1024))).toImage(), icon_size)};
+    const QImage name{device_scaled(name_source, name_size)};
+
     QPainter pixPaint(&logo);
-
-    QImage logoname(platformStyle->SingleColorImage(QStringLiteral(":/images/logo")));
-    logoname = logoname.scaled(QSize(54, 32), Qt::KeepAspectRatio, Qt::SmoothTransformation);
-
-    // draw the bitcoin icon, expected size of PNG: 1024x1024
-    QRect rectIcon1(QPoint(0, 0), QSize(32, 32));
-    // add the name icon following
-    QRect rectIcon2(QPoint(33, 0), QSize(54, 32));
-
-    pixPaint.drawPixmap(rectIcon1, m_network_style->getAppIcon().pixmap(QSize(32, 32)));
-    pixPaint.drawImage(rectIcon2, logoname);
+    pixPaint.drawImage(QPoint(0, 0), icon);
+    pixPaint.drawImage(QPoint(icon_size.width() + gap, (icon_size.height() - name_height) / 2), name);
 
     return logo;
 }
@@ -1537,6 +1552,15 @@ void BitcoinGUI::showEvent(QShowEvent *event)
     openRPCConsoleAction->setEnabled(true);
     aboutAction->setEnabled(true);
     optionsAction->setEnabled(true);
+
+    // The window exists from the first show. Redraw the logo when it moves to
+    // a screen with another pixel ratio.
+    if (!m_logo_follows_screen && windowHandle()) {
+        m_logo_follows_screen = true;
+        connect(windowHandle(), &QWindow::screenChanged, this, [this] {
+            if (imageLogo) imageLogo->setPixmap(createLogo());
+        });
+    }
 }
 
 #ifdef ENABLE_WALLET

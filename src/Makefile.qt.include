@@ -248,7 +248,8 @@ RES_ICONS = \
   qt/res/icons/tx_output.png \
   qt/res/icons/tx_stake.png \
   qt/res/icons/warning.png \
-  qt/res/images/logo.png
+  qt/res/images/logo.png \
+  qt/res/images/logo_dark.png
 
 BITCOIN_QT_BASE_CPP = \
   qt/bantablemodel.cpp \

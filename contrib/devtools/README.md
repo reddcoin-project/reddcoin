@@ -17,6 +17,21 @@ the script should be called from the git root folder as follows.
 git diff -U0 HEAD~1.. | ./contrib/devtools/clang-format-diff.py -p1 -i -v
 ```
 
+render-icons.py
+===============
+
+Renders the app icons (`src/qt/res/icons/bitcoin.{png,ico,icns}`,
+`bitcoin_testnet.ico`, `share/pixmaps/bitcoin*`) and the toolbar wordmark
+(`src/qt/res/images/logo.png`, `logo_dark.png`) from the SVG sources in
+`src/qt/res/src/`. Run it after changing a source:
+
+```
+./contrib/devtools/render-icons.py
+```
+
+It renders the SVGs with a headless Chrome or Chromium (found on `PATH`, or
+`--chrome PATH`) and needs nothing else beyond Python.
+
 copyright\_header.py
 ====================
 

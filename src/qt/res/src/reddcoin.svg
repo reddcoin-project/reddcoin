@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- ReddCoin pinwheel, the app icon.
+     Copyright (c) 2026 The Reddcoin Core developers
+     Distributed under the MIT software license, see the accompanying
+     file COPYING or http://www.opensource.org/licenses/mit-license.php.
+     Rendered by contrib/devtools/render-icons.py. -->
+<svg xmlns="http://www.w3.org/2000/svg" version="1.1" id="svg1" width="256" height="256" viewBox="0 0 256 256">
+  <defs id="defs1" />
+  <g id="g1" transform="translate(-4.0000159,-4.0011179)">
+    <g id="group-R5" transform="matrix(0.96969469,0,0,0.96968637,-7.6292477,-7.6338322)">
+      <path id="path2" d="m 1197.51,2062.82 c -38.57,4.57 -77.76,7.19 -117.57,7.19 -359.635,0 -674.436,-191.8 -847.823,-478.65 l 321.028,-395.41 793.405,327.39 -149.04,539.48" style="fill:#00aeef;fill-opacity:1;fill-rule:nonzero;stroke:none" transform="matrix(0.13333333,0,0,-0.13333333,0,288)" />
+      <path id="path3" d="M 1346.55,1523.34 553.145,1195.95 1035.81,601.512 1505.84,946.75 1346.55,1523.34" style="fill:#e31b23;fill-opacity:1;fill-rule:nonzero;stroke:none" transform="matrix(0.13333333,0,0,-0.13333333,0,288)" />
+      <path id="path4" d="M 232.117,1591.36 C 141.91,1442.08 89.9453,1267.12 89.9453,1080.01 c 0,-24.9 1.2266,-49.49 3.0235,-73.93 l 460.1762,189.87 -321.028,395.41" style="fill:#008fc5;fill-opacity:1;fill-rule:nonzero;stroke:none" transform="matrix(0.13333333,0,0,-0.13333333,0,288)" />
+      <path id="path5" d="m 2036.24,1336.36 c -103.15,385.76 -433.37,678.48 -838.73,726.46 l 308.33,-1116.07 530.4,389.61" style="fill:#fdbb30;fill-opacity:1;fill-rule:nonzero;stroke:none" transform="matrix(0.13333333,0,0,-0.13333333,0,288)" />
+      <path id="path6" d="m 1505.84,946.75 179.5,-649.828 c 233.88,181.098 384.61,464.418 384.61,783.088 0,88.69 -11.82,174.59 -33.71,256.35 l -530.4,-389.61" style="fill:#ffd200;fill-opacity:1;fill-rule:nonzero;stroke:none" transform="matrix(0.13333333,0,0,-0.13333333,0,288)" />
+      <path id="path7" d="m 1035.81,601.512 370.4,-456.211 c 101.64,35.469 195.66,87.008 279.13,151.621 L 1505.84,946.75 1035.81,601.512" style="fill:#f04d3c;fill-opacity:1;fill-rule:nonzero;stroke:none" transform="matrix(0.13333333,0,0,-0.13333333,0,288)" />
+      <path id="path8" d="M 553.145,1195.95 92.9688,1006.08 C 116.68,685.48 292.898,407.512 549.508,244.289 L 1035.81,601.512 553.145,1195.95" style="fill:#54b948;fill-opacity:1;fill-rule:nonzero;stroke:none" transform="matrix(0.13333333,0,0,-0.13333333,0,288)" />
+      <path id="path9" d="M 549.508,244.289 C 702.852,146.73 884.734,89.9883 1079.94,89.9883 c 114.37,0 224.09,19.6327 326.27,55.3127 L 1035.81,601.512 549.508,244.289" style="display:inline;fill:#8dc63f;fill-opacity:1;fill-rule:nonzero;stroke:none" transform="matrix(0.13333333,0,0,-0.13333333,0,288)" />
+    </g>
+  </g>
+</svg>
