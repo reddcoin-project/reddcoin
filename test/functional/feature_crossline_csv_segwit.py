@@ -13,10 +13,13 @@ the test is skipped. Four nodes:
   that are valid under the old rules but not the new ones, with generateblock.
 - node3: the other line's build, not upgraded: a follower, like a 4.22.9.x node
   on mainnet that has not upgraded.
-- node4: a 4.22.9.x release, not upgraded: v4.22.9.0 from the previous-releases
-  directory (releases/v4.22.9/bin), or the release named by --release; without one
-  the test runs on four nodes. It follows the chain and uses its wallet: it
-  receives from develop and the line, and pays them, before and after activation.
+- node4: a 4.22.9.x release, not upgraded: releases/v4.22.9/bin in the
+  previous-releases directory, or the release named by --release; without one the
+  test runs on four nodes. The stock v4.22.9.0 binary cannot run here: it leaves
+  the regtest PoS start height unset, so it differs on every start. Use a v4.22.9
+  build with the regtest heights fixed (the v4.22.9-regtest branch fixes them), or
+  4.22.9.3 or later. It follows the chain and uses its wallet: it receives from
+  develop and the line, and pays them, before and after activation.
   It stakes only in the last phase, with node0's buried coinbase coins.
 
 Every node pins every deployment, because the regtest defaults differ between the
@@ -86,8 +89,8 @@ NOT_UPGRADED = ["-vbparams=csv:-2:0", "-vbparams=segwit:-2:0"]
 # The relative lock (in blocks) used by the sequence-lock and OP_CSV cases.
 LOCK = 10
 CSV_SCRIPT = CScript([LOCK, OP_CHECKSEQUENCEVERIFY])
-# The release run as node4 by default: v4.22.9.0, the first 4.22.9 release. --release
-# picks another 4.22.9.x; the version is only used for the framework's feature checks.
+# The release run as node4 by default: a v4.22.9 build (see node4 above). --release picks
+# another 4.22.9.x; the version is only used for the framework's feature checks.
 RELEASE = 4220900
 RELEASE_DIR = "v4.22.9"
 
@@ -112,7 +115,7 @@ class CrossLineCsvSegwitTest(BitcoinTestFramework):
             COMMON_ARGS + UPGRADED,
             COMMON_ARGS + NOT_UPGRADED,
             COMMON_ARGS + NOT_UPGRADED,
-            # v4.22.9.0 compares mock time with real time in its inactivity check and drops
+            # v4.22.9 compares mock time with real time in its inactivity check and drops
             # its peers once -peertimeout has passed in real time (fixed since, RED-221).
             COMMON_ARGS + NOT_UPGRADED + ["-peertimeout=100000"],
         ][:self.num_nodes]
