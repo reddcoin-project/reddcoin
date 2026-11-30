@@ -39,7 +39,7 @@ import os
 import re
 import shutil
 import struct
-import subprocess
+import subprocess  # nosec B404
 import sys
 import tempfile
 import zlib
@@ -122,7 +122,9 @@ def render(chrome, items):
         shot = os.path.join(tmp, 'icons.png')
         with open(page, 'w', encoding='utf8') as f:
             f.write(html)
-        subprocess.run([chrome, '--headless=new', '--disable-gpu', '--hide-scrollbars',
+        # chrome is the local browser found by find_chrome() or named with --chrome, and the
+        # arguments are a fixed list, so no shell and no untrusted input are involved.
+        subprocess.run([chrome, '--headless=new', '--disable-gpu', '--hide-scrollbars',  # nosec B603 # nosemgrep
                         '--no-first-run', '--no-default-browser-check', '--disable-extensions',
                         f'--user-data-dir={os.path.join(tmp, "profile")}',
                         '--force-device-scale-factor=1', '--force-color-profile=srgb',
