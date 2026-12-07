@@ -532,6 +532,15 @@ void ThreadImport(ChainstateManager& chainman, std::vector<fs::path> vImportFile
             }
         }
 
+        // A node that accepted a block the consensus rules now reject leaves
+        // that block's chain before looking for the best one.
+        for (CChainState* chainstate : WITH_LOCK(::cs_main, return chainman.GetAll())) {
+            if (!InvalidateListedBlocks(*chainstate, Params().GetConsensus().InvalidBlocks)) {
+                StartShutdown();
+                return;
+            }
+        }
+
         // scan for better chains in the block chain database, that are not yet connected in the active best chain
 
         // We can't hold cs_main during ActivateBestChain even though we're accessing

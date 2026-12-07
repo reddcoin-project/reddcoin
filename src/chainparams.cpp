@@ -87,6 +87,9 @@ public:
             uint256S("0xa60bf1d5a85427f36fbaf8ec2c1b17d9400e71a7f46dd559ca63e1c81f2a6142"), // 6725272
             uint256S("0x1a0537108ac5f0a1b5d6893083355faa495851e50c223198adb905ebccf1af88"), // 6727354
         };
+        consensus.InvalidBlocks = {
+            uint256S("0xba9bf1fc6282738d745ac5ed199e9fbb45b3e03d316e959f4413d983a115b3c4"), // 6728799
+        };
         consensus.MinBIP9WarningHeight = 5572800; // heightincb/cltv activation (5558400) + nMinerConfirmationWindow (14400)
         consensus.devScript = { CScript() << ParseHex("03c8fc5c87f00bcc32b5ce5c036957f8befeff05bf4d88d2dcde720249f78d9313") << OP_CHECKSIG };
 
