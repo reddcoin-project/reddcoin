@@ -3552,6 +3552,17 @@ bool CheckBlock(const CBlock& block, BlockValidationState& state, const Consensu
     if (block.IsProofOfStake() && !block.vtx[0]->vout[0].IsEmpty())
         return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-cb-notempty", "coinbase output not empty in PoS block");
 
+    // A proof-of-stake block is paid through its coinstake, whose reward
+    // ConnectBlock bounds. The coinbase pays nothing: every one of its
+    // outputs must carry zero value (the witness commitment is one such).
+    if (block.IsProofOfStake()) {
+        for (const CTxOut& txout : block.vtx[0]->vout) {
+            if (txout.nValue != 0) {
+                return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-cb-amount", "coinbase pays a value in PoS block");
+            }
+        }
+    }
+
     // Check coinstake timestamp
     if (block.IsProofOfStake() && !CheckCoinStakeTimestamp(block.GetBlockTime(), block.vtx[1]->nTime ? (int64_t)block.vtx[1]->nTime : block.GetBlockTime()))
         return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-cs-time", "coinstake timestamp violation");
