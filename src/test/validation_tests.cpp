@@ -3,6 +3,9 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <chainparams.h>
+#include <consensus/merkle.h>
+#include <consensus/validation.h>
+#include <core_io.h>
 #include <net.h>
 #include <uint256.h>
 #include <validation.h>
@@ -10,6 +13,10 @@
 #include <test/util/setup_common.h>
 
 #include <boost/test/unit_test.hpp>
+
+#include <string>
+#include <utility>
+#include <vector>
 
 BOOST_FIXTURE_TEST_SUITE(validation_tests, TestingSetup)
 
@@ -157,6 +164,53 @@ BOOST_AUTO_TEST_CASE(test_assumeutxo)
     const auto out210 = *ExpectedAssumeutxo(200, *params);
     BOOST_CHECK_EQUAL(out210.hash_serialized.ToString(), uint256().ToString());
     BOOST_CHECK_EQUAL(out210.nChainTx, 200U);
+}
+
+// Proof-of-stake blocks whose coinbase pays a value predate the rule that it
+// pays nothing (see CheckBlock). The two mainnet blocks listed in the consensus
+// parameters stay valid so the chain still syncs; anything else is rejected.
+BOOST_AUTO_TEST_CASE(pos_coinbase_value_exceptions)
+{
+    const Consensus::Params& consensus{Params().GetConsensus()};
+    BOOST_CHECK_EQUAL(consensus.PoSCoinbaseValueExceptions.size(), 2U);
+
+    const std::vector<std::pair<std::string, std::string>> blocks{
+        {"a60bf1d5a85427f36fbaf8ec2c1b17d9400e71a7f46dd559ca63e1c81f2a6142",
+         "000000209bc6200c644eed10d9cc611a8af83605bb1ae76723f06c5e9add34e0a8c4c082d09d59d4863baad855f1983d6946a9e15b49c0e16f4b42779b67ec681db4bde0d59f136bcb7d011c000000000202000000010000000000000000000000000000000000000000000000000000000000000000ffffffff0603989e660101ffffffff020000000000000000000000c16ff28623001976a91464fd2c78ad69b65893ba14c5cdf696817f637f8388ac00000000d59f136b0200000001ff1bfea5118bb158cd3adddb484f9c3dada4dacc75932ecfeefa5f0ddc44ef78000000006a47304402205b17cd7baece4b770fbede2fa29f7356084b3286f956e00bdddf67a4b33d9221022036b109005e5ffbdcd2e4fc47aa38075cab144a45ebfe09c137e43ba1e6114aa501210297516cf4c451f7967374c6515ef07fb1250c3565211e4173382ff82175d5d91cffffffff04000000000000000000c0b4cf9fdc89000023210297516cf4c451f7967374c6515ef07fb1250c3565211e4173382ff82175d5d91cacc823e79fdc89000023210297516cf4c451f7967374c6515ef07fb1250c3565211e4173382ff82175d5d91cac41f9db9a00000000232103c8fc5c87f00bcc32b5ce5c036957f8befeff05bf4d88d2dcde720249f78d9313ac00000000d59f136b473045022100e0763fbba4f62d3d304bcb48f4839a17f87980b7709ea8c40c0ea371dd31497002204dda411150b1d9c3da33fe005ce613863b764ec65eeeb4999babe689a1b5f96f"},
+        {"1a0537108ac5f0a1b5d6893083355faa495851e50c223198adb905ebccf1af88",
+         "000000204dc9b2c00d970586c631b8190f8f9f04c656b2a4346315cb3742ea4d5d8057d0d92f9d7ef694834e3493df34f4fcc8bf61a57af17030677c453d98603bce94436779156b4032011c000000000202000000010000000000000000000000000000000000000000000000000000000000000000ffffffff0603baa6660101ffffffff020000000000000000000000c16ff28623001976a914aaffdfb6845b7a8bcfa858f66e834f79e855d80488ac000000006779156b0200000001709bc726bdfaba8f9f144f94469aa4087c192bae259ad58df4e17a194016181c0100000048473044022043dbac584bbf4276b7ae8bafec0b6a6d79c67e466e4a8ed1c28616e777c0133f022068020f7a3fa85bc4d4bca12754cc788ae91adf0b7f29d65313fc9fe80642d19801ffffffff0300000000000000000048c9eee8e089000023210297516cf4c451f7967374c6515ef07fb1250c3565211e4173382ff82175d5d91cac65e0665f00000000232103c8fc5c87f00bcc32b5ce5c036957f8befeff05bf4d88d2dcde720249f78d9313ac000000006779156b473045022100d10348a5911804514a27a555f7e96065b55f889894b0672f3be73bcb88fb9c21022064d4436700c63255edebd2e973a407ebf9d1876922498fa7ba8d1308e662ba9d"},
+    };
+    for (const auto& [hash, hex] : blocks) {
+        CBlock block;
+        BOOST_REQUIRE(DecodeHexBlk(block, hex));
+        BOOST_CHECK_EQUAL(block.GetHash(), uint256S(hash));
+        BOOST_CHECK(consensus.PoSCoinbaseValueExceptions.count(block.GetHash()));
+        BOOST_REQUIRE(block.IsProofOfStake());
+        BOOST_CHECK_GT(block.vtx[0]->GetValueOut(), 0);
+
+        // The listed block passes every context-free check, its signature included.
+        BlockValidationState state;
+        const bool valid{CheckBlock(block, state, consensus, /*fCheckPOW=*/true, /*fCheckMerkleRoot=*/true)};
+        BOOST_CHECK_MESSAGE(valid, "rejected: " + state.GetRejectReason());
+
+        // The same block paying one satoshi less from its coinbase is a
+        // different block, and is not excepted.
+        CBlock other{block};
+        other.fChecked = false;
+        CMutableTransaction coinbase{*other.vtx[0]};
+        coinbase.vout.back().nValue -= 1;
+        other.vtx[0] = MakeTransactionRef(std::move(coinbase));
+        other.hashMerkleRoot = BlockMerkleRoot(other);
+        BOOST_CHECK(!consensus.PoSCoinbaseValueExceptions.count(other.GetHash()));
+        BlockValidationState other_state;
+        BOOST_CHECK(!CheckBlock(other, other_state, consensus, /*fCheckPOW=*/true, /*fCheckMerkleRoot=*/true));
+        BOOST_CHECK_EQUAL(other_state.GetRejectReason(), "bad-cb-amount");
+    }
+
+    // The exceptions are mainnet blocks only.
+    for (const auto& chain : {CBaseChainParams::TESTNET, CBaseChainParams::REGTEST}) {
+        BOOST_CHECK(CreateChainParams(*m_node.args, chain)->GetConsensus().PoSCoinbaseValueExceptions.empty());
+    }
 }
 
 BOOST_AUTO_TEST_SUITE_END()

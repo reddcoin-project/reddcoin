@@ -3498,9 +3498,12 @@ bool CheckBlock(const CBlock& block, BlockValidationState& state, const Consensu
     // A proof-of-stake block is paid through its coinstake, whose reward
     // ConnectBlock bounds. The coinbase pays nothing: every one of its
     // outputs must carry zero value (the witness commitment is one such).
+    // Blocks that predate the rule are listed in the consensus parameters;
+    // the hash is only computed for a block that would otherwise fail.
     if (block.IsProofOfStake()) {
         for (const CTxOut& txout : block.vtx[0]->vout) {
             if (txout.nValue != 0) {
+                if (consensusParams.PoSCoinbaseValueExceptions.count(block.GetHash())) break;
                 return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-cb-amount", "coinbase pays a value in PoS block");
             }
         }
