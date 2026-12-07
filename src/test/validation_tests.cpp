@@ -213,4 +213,42 @@ BOOST_AUTO_TEST_CASE(pos_coinbase_value_exceptions)
     }
 }
 
+// A node that holds a block listed as invalid leaves its chain: the block and
+// everything built on it are marked invalid and the tip moves to its parent.
+BOOST_FIXTURE_TEST_CASE(invalidate_listed_blocks, TestChain100Setup)
+{
+    CChainState& chainstate = m_node.chainman->ActiveChainstate();
+    const CBlockIndex* tip = WITH_LOCK(cs_main, return chainstate.m_chain.Tip());
+    BOOST_REQUIRE(tip->nHeight > 10);
+    CBlockIndex* listed = WITH_LOCK(cs_main, return chainstate.m_chain[tip->nHeight - 3]);
+    const CBlockIndex* parent = listed->pprev;
+
+    // A block the node has never seen changes nothing.
+    BOOST_CHECK(InvalidateListedBlocks(chainstate, {uint256S("0x01")}));
+    BOOST_CHECK(WITH_LOCK(cs_main, return chainstate.m_chain.Tip()) == tip);
+
+    BOOST_CHECK(InvalidateListedBlocks(chainstate, {listed->GetBlockHash()}));
+    {
+        LOCK(cs_main);
+        BOOST_CHECK(chainstate.m_chain.Tip() == parent);
+        BOOST_CHECK(listed->nStatus & BLOCK_FAILED_VALID);
+        BOOST_CHECK(tip->nStatus & BLOCK_FAILED_MASK);
+    }
+
+    // Activating the best chain does not return to it.
+    BlockValidationState state;
+    BOOST_CHECK(chainstate.ActivateBestChain(state));
+    BOOST_CHECK(WITH_LOCK(cs_main, return chainstate.m_chain.Tip()) == parent);
+
+    // Listing it again, as every restart does, changes nothing.
+    BOOST_CHECK(InvalidateListedBlocks(chainstate, {listed->GetBlockHash()}));
+    BOOST_CHECK(WITH_LOCK(cs_main, return chainstate.m_chain.Tip()) == parent);
+
+    // Mainnet lists the block that broke the rule after the coinbase exceptions.
+    const auto main = CreateChainParams(*m_node.args, CBaseChainParams::MAIN);
+    BOOST_CHECK_EQUAL(main->GetConsensus().InvalidBlocks.size(), 1U);
+    BOOST_CHECK(main->GetConsensus().InvalidBlocks.count(uint256S("0xba9bf1fc6282738d745ac5ed199e9fbb45b3e03d316e959f4413d983a115b3c4")));
+    BOOST_CHECK(CreateChainParams(*m_node.args, CBaseChainParams::REGTEST)->GetConsensus().InvalidBlocks.empty());
+}
+
 BOOST_AUTO_TEST_SUITE_END()

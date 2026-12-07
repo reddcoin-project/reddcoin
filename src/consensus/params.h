@@ -82,6 +82,10 @@ struct Params {
     /** Proof-of-stake blocks whose coinbase pays a value. They predate the
      *  rule that a proof-of-stake coinbase pays nothing and stay valid. */
     std::set<uint256> PoSCoinbaseValueExceptions;
+    /** Blocks that break the consensus rules but that nodes may have accepted
+     *  before those rules were enforced. A node that holds one marks it, and
+     *  every block built on it, invalid when it starts. */
+    std::set<uint256> InvalidBlocks;
     /* The amount of confirmations coinbase/stake needs before being spent */
     int nCoinbaseMaturity;
     /** Block height and hash at which BIP34 becomes active */

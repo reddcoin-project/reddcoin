@@ -3277,6 +3277,25 @@ bool CChainState::InvalidateBlock(BlockValidationState& state, CBlockIndex* pind
     return true;
 }
 
+bool InvalidateListedBlocks(CChainState& chainstate, const std::set<uint256>& hashes)
+{
+    for (const uint256& hash : hashes) {
+        CBlockIndex* pindex = nullptr;
+        {
+            LOCK(cs_main);
+            pindex = chainstate.m_blockman.LookupBlockIndex(hash);
+            if (!pindex || (pindex->nStatus & BLOCK_FAILED_MASK)) continue;
+        }
+        LogPrintf("Invalidating block %s at height %d: it breaks the consensus rules\n", hash.ToString(), pindex->nHeight);
+        BlockValidationState state;
+        if (!chainstate.InvalidateBlock(state, pindex)) {
+            LogPrintf("Failed to invalidate block %s (%s)\n", hash.ToString(), state.ToString());
+            return false;
+        }
+    }
+    return true;
+}
+
 void CChainState::ResetBlockFailureFlags(CBlockIndex *pindex) {
     AssertLockHeld(cs_main);
 
