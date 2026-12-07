@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Copyright (c) 2024 The Reddcoin Core developers
+# Copyright (c) 2024-2026 The Reddcoin Core developers
 # Distributed under the MIT software license, see the accompanying
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
 """Compatibility P2P sync test between ReddCoin v4.22.9 and v4.22.10.
