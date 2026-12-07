@@ -1,23 +1,22 @@
-4.22.9.5 Release Notes
+4.22.9.6 Release Notes
 ==================
 
-Reddcoin Core version 4.22.9.5 is now available from:
+Reddcoin Core version 4.22.9.6 is now available from:
 
-[https://download.reddcoin.com/bin/reddcoin-core-4.22.9.5/](https://download.reddcoin.com/bin/reddcoin-core-4.22.9.5/)
+[https://download.reddcoin.com/bin/reddcoin-core-4.22.9.6/](https://download.reddcoin.com/bin/reddcoin-core-4.22.9.6/)
 
-This is a maintenance release for the 4.22.9 series. It repairs several
-Proof of Stake staking defects that cost stakes or left a wallet unable to
-stake until the node was restarted, restores the block header's Proof of
-Work check, which had been a stub since the PoSV migration, secures the
-update check, which previously performed no TLS verification at all, and
-adds a verified upgrade path: the client can now name the exact build a
-machine needs, download it, and prove it against a signing key compiled
-into the binary before offering it to the user.
+This release tightens the consensus rules. A proof-of-stake block could
+create coins beyond the stake reward, and blocks that did so were
+produced on mainnet in December 2026. Those blocks are no longer
+accepted, a block's difficulty is checked again, and several script and
+transaction checks that earlier 4.22 releases skipped are restored.
+**Every node operator, staker, pool and exchange should upgrade.** The
+new rules protect the network once more than half of the stake weight
+runs them.
 
-Unloading a wallet while it was staking was a use-after-free on this
-release line, and closing the window that caused it left a second one in
-which the same unload hung and never returned. Anyone running a node that
-unloads wallets at runtime should upgrade.
+It also brings HD accounts for legacy HD wallets, warnings about forks,
+deep reorgs and network upgrades, and fixes that keep the seed and
+mnemonic phrase of an encrypted wallet encrypted on disk.
 
 Please report bugs using the issue tracker at GitHub:
 
@@ -42,14 +41,22 @@ Upgrading directly from a version of Reddcoin Core that has reached its EOL is
 possible, but it might take some time if the data directory needs to be migrated. Old
 wallet versions of Reddcoin Core are generally supported.
 
-No reindex is required and existing wallet files load unchanged.
+No reindex is required. The rules below were checked against the whole
+mainnet chain by a re-validation from the genesis block with
+`-assumevalid=0`, every script included: it accepts the chain, apart
+from the blocks named under **Consensus changes**.
 
-This release contains no soft fork or deployment changes for mainnet or
-testnet. It does restore one validation check that had been missing: block
-headers claiming Proof of Work are now checked against their target again.
-This is a tightening rather than a relaxation, it brings the node into line
-with the rules the chain was built under, and the existing mainnet and
-testnet chains pass it. See **Proof of Work verification restored** below.
+- On its first start, a node that holds block 6,728,799 leaves that
+  block and every block built on it, and follows the chain without it.
+  While the chain that contains the block has more work, the node warns
+  that a chain with more work contains a block it considers invalid.
+  This is expected.
+- The first time this version opens a Berkeley DB wallet, it rewrites
+  the wallet file once, and an encrypted wallet with a mnemonic seed is
+  converted at its first unlock. See **Wallet**. Do not stop the program
+  while either is running.
+- A wallet converted by this version, or one holding HD accounts, cannot
+  be opened by earlier versions.
 
 Compatibility
 ==============
@@ -62,109 +69,84 @@ unsupported systems.
 
 From Reddcoin Core 4.22.0 onwards, macOS versions earlier than 10.14 are no longer supported.
 
+This release adds native builds for Apple Silicon Macs
+(`arm64-apple-darwin`), and the macOS release is notarized.
+
 Notable changes
 ===============
 
-Proof of Stake staking fixes
-----------------------------
+Consensus changes
+-----------------
 
-Six defects on the staking path are fixed. Between them they cost stakes,
-left wallets holding coins they should have been able to stake, and could
-crash or hang a node outright.
+These rules take effect when a node runs this version; there is no
+activation period. A node running an earlier version still accepts the
+blocks they reject, so a block that breaks them can be built on by
+stakers that have not upgraded.
 
-- **Unloading a staking wallet was a use-after-free.** The staking thread
-  was handed a bare `CWallet*`, so nothing held a reference and
-  `UnloadWallet()` destroyed the wallet while the thread was still
-  dereferencing it on every pass. The Qt wallet-close path reaches the same
-  code, so closing a wallet in the GUI had the same effect.
+- **A proof-of-stake coinbase pays nothing.** A proof-of-stake block is
+  paid through its coinstake, whose reward is checked against the stake
+  reward. Only the first output of its coinbase had to be empty, and
+  further outputs were not covered by any amount check, so a block could
+  create any number of coins. Every output of a proof-of-stake coinbase
+  must now carry zero value (`bad-cb-amount`).
+  - Two mainnet blocks that paid a value before this rule, at heights
+    6,725,272 and 6,727,354, stay valid, so that the chain can still be
+    synced. They created 100,000,000 RDD each.
+  - Block 6,728,799, which created 1,000,000,000 RDD, is not accepted.
+    A node that holds it leaves it, with every block built on it, when it
+    starts (see **How to Upgrade**).
+  - This gap dates back to the original PoSV code and is in every earlier
+    release.
 
-  The thread now captures the wallet as a `shared_ptr` so it cannot be
-  destroyed underneath it, and subscribes to the wallet's unload
-  notification so it stops and releases its reference rather than turning
-  the crash into a hang. Both halves are needed; either alone is not a fix.
-  Shutdown was never affected, since `stakeman->Stop()` runs before wallets
-  are unloaded. This only ever mattered for a runtime unload.
+- **A block's difficulty is checked.** A block's `nBits` must be the
+  value the difficulty retarget gives for its parent (`bad-diffbits`).
+  For a proof-of-stake block this is the target its stake kernel is
+  checked against, so a block could otherwise choose its own difficulty.
+  Reddcoin 3.x checked this; the check was lost in the move to 4.22.
+  Every mainnet block carries the value the retarget gives.
+  - The retarget is computed about 50 times faster, with the same
+    results, so checking every header does not slow down initial sync.
+  - `getblocktemplate` now fills in `nBits` for every template.
 
-- **`unloadwallet` could hang for good against a starting staking thread.**
-  The fix above closes the use-after-free but left a window at the other
-  end of it. `UnloadWallet()` fires the unload notification and then waits
-  for the wallet's last reference to be released, while a staking thread
-  only subscribes to that notification once it is already running, several
-  statements after the reference was taken and the thread started. An
-  unload arriving in between notified nobody: the thread went on to wait
-  for a notification that had already been sent, holding the very
-  reference the unload was blocked on. The call never returned, taking an
-  HTTP worker with it until the node was restarted.
+- **Scripts are verified during initial block download and reindex.**
+  Earlier 4.22 releases verified transaction scripts only once a node
+  had finished its initial sync, so a node syncing from scratch or
+  reindexing did not verify them at all. Scripts are now verified for
+  every block, except, as in Bitcoin Core, ancestors of the
+  `-assumevalid` block. Witness rules apply once SegWit is active, not
+  while its deployment is only defined; mainnet does not change, as
+  SegWit is not active there.
 
-  The wallet is now marked before the notification is fired, and the
-  thread checks that mark once it has connected, so either the slot runs
-  or the flag is already set and the window is covered from both sides.
-  The flag lives on the wallet rather than being read from the existing
-  name-keyed unloading set, so a wallet reloaded under the same name is
-  not mistaken for the one still unloading.
+- **A script that ends with false on the stack fails.** `VerifyScript`
+  again rejects an input whose script leaves a false value on top of the
+  stack (`SCRIPT_ERR_EVAL_FALSE`), as Bitcoin Core does. Earlier 4.22
+  releases had this check commented out.
 
-- **`setstaking false` could not be undone.** `setstaking` set the wallet's
-  staking flag and nothing else. The staking loop returns on that flag, so
-  a `false` ended the thread and a subsequent `true` could not bring it
-  back: the only launcher was reachable from node startup. A wallet
-  switched off stayed off until the node was restarted or the node-wide
-  staking switch was cycled.
+- **Output totals are range-checked before they are added.**
+  `CheckTransaction` checks that each addition to a transaction's output
+  total stays within `MAX_MONEY`. Reddcoin's `MAX_MONEY` is close to the
+  largest 64-bit value, so outputs each within range could add up past
+  it. `CFeeRate` arithmetic is also kept within 64-bit range.
 
-  Nothing reported this. `getstakinginfo` showed staking disabled with a
-  zero search interval while the `staking` RPC still counted the thread
-  that had already returned, so the node looked like it was staking. The
-  RPC now notifies the staker directly, adding the thread on a `true` and
-  removing it on a `false`.
+- **A side chain's stake kernels are checked against that side chain.**
+  A block's stake kernel was looked up in the transaction index, which
+  describes the active chain, so a block on a longer side chain that
+  staked a coin created on that side chain was rejected as `bad-pos`.
+  The node could not move to that chain.
 
-  A node already running an affected build can recover without a restart by
-  cycling the global switch: `staking false` followed by `staking true`.
+- **Floating-point consensus results are the same on every platform.**
+  The build uses `-ffp-contract=off`, and 32-bit x86 builds use SSE2, so
+  compilers cannot change the rounding of the stake reward and retarget
+  calculations. Tests pin their results.
 
-- **The staking thread lifecycle had a data race and three related
-  bookkeeping faults.** The thread's identity was written by the thread
-  itself once it started running and read from elsewhere without the lock,
-  so a stop arriving before the thread had registered found nothing to stop
-  and left the thread behind. Enabling an already-staking wallet launched a
-  second thread and overwrote the entry that made the first reachable.
-  Stopping joined while holding the lock, so disabling staking could block
-  the staking RPC for as long as a staker sleep, which is a minute after a
-  block is found. The thread count included threads that had already
-  returned.
-
-  There is now one entry per wallet, created by whoever launches the thread
-  rather than by the thread itself, owning the interrupt that stops just
-  that thread and a flag the thread sets as it returns. Joins happen with
-  the lock released. The staker also slept on the connection manager's
-  interrupt, which was never signalled for staking, so a locked wallet
-  could not return its thread at all; every sleep now waits on the thread's
-  own interrupt and every waiting loop checks all three reasons to stop.
-  That also removes a null pointer dereference in the sleep taken when no
-  connection manager exists.
-
-- **A staked block could be rejected by the node that staked it.** The
-  staker sampled the chain tip before calling `CreateNewBlock()` and without
-  holding `cs_main`, then used that pointer to rewrite the coinbase with
-  `nHeight + 1`. `CreateNewBlock()` re-reads the tip under `cs_main`, so
-  when the tip advanced between the two reads the block was built on height
-  H while its coinbase claimed H, where H + 1 is required. The node then
-  rejected a block it had just staked and signed with `bad-cb-height`, and
-  the stake was lost. Observed twice in ten days on a mainnet staker, 2 of
-  2311 staked blocks. The coinbase height is now taken from the template's
-  own parent.
-
-- **Orphaned coinstakes are abandoned when their block is disconnected**,
-  rather than by sweeping the whole wallet before every block template.
-  The old sweep ran from `CreateNewBlock` on the staker thread and on every
-  `generatetoaddress`, `generateblock` and `getblocktemplate` call, so a
-  wallet with a few hundred stakeable outputs paid for a full `mapWallet`
-  scan about once a second, each orphan found costing its own database
-  write transaction.
-
-  Abandoning is what returns the staked input to the wallet: until the
-  orphan is abandoned the coin is held back as spent. Because the old sweep
-  only ran from the block template path, a wallet that was not staking never
-  abandoned an orphan at all while it was running, and its spendable balance
-  stayed short until the next restart. A full sweep still runs once at
-  startup, for a wallet that was offline across the reorg.
+- Smaller consensus fixes:
+  - `uint256` comparisons compare the full value, where they compared
+    only the first 8 bytes.
+  - A block's `nTimeMax` is set when it is added to the index.
+  - After a reindex, the genesis block is not counted as having generated
+    a stake modifier.
+  - The inflation measurement is guarded against a chain shorter than its
+    window.
 
 Fork warnings
 -------------
@@ -202,248 +184,54 @@ the number of blocks replaced), `%o` by our tip's hash (for a deep reorg, the
 replaced tip) and `%n` by the other chain's tip hash (for a deep reorg, the new
 tip).
 
-Verified release upgrades
--------------------------
+Proof of Stake staking fixes
+----------------------------
 
-The client can now identify, download and cryptographically verify the
-release build for the machine it is running on. **Nothing is installed and
-nothing is executed on the user's behalf**: the sequence ends with a
-verified file on disk and the platform's own next step offered to the user.
+- A locked coin (`lockunspent`, or coin control in the GUI) no longer
+  stops a wallet staking. The wallet stakes every coin available to it.
+- The transaction fees of a proof-of-stake block are collected into the
+  coinstake, as the consensus rules allow. They were left out, and the
+  money supply shrank by them.
+- The staker brings its wallet up to the chain tip before it builds a
+  block, so it no longer builds on a coin view behind the tip.
+- The kernel search no longer holds the wallet lock, so the wallet and
+  the GUI stay responsive while staking, and the stake weight is
+  published from each search pass.
+- A spend of an orphaned coinstake is waited out of the mempool before
+  the coinstake is abandoned, which crashed the node after a reorg.
+- `generatetoaddress` stakes from the wallet the request names.
+- Proof-of-stake block templates give the coinstake its fee and sigops
+  entries, which made `getblocktemplate` fail an assertion.
 
-- **The exact artifact is named.** Every release publishes a separate build
-  per host, named after the host it was built for, so a running binary can
-  map itself to the file its user needs without any server API, platform
-  sniffing or manifest crawling. `configure` now records the host triplet
-  as `HOST_TRIPLET`, and both the GUI build and the daemon build are
-  resolved from it. Previously the update notice could only link to a
-  directory holding fifteen files.
+Policy
+------
 
-  The triplet cannot be used verbatim: release artifacts are named after
-  the three-field alias guix is invoked with, while `HOST_TRIPLET` records
-  autoconf's `$host`, which config.sub has expanded to four fields. The two
-  agree for Windows and macOS and differ for every Linux host, so the
-  vendor field is normalised away. Both forms are accepted, since a build
-  from source legitimately produces the canonical one.
+- Transactions with `nVersion` below 2 or an `nTime` of 0 are no longer
+  relayed or mined in the proof-of-stake era.
+- The fee estimator is set for 60-second blocks and Reddcoin's relay fee.
+  Its longest horizon is a week (10080 blocks), and the send screen offers
+  targets from 2 minutes to a week. Fee estimate files written by earlier
+  versions are discarded, and estimates start empty.
 
-  A host nobody publishes a build for resolves to nothing rather than to a
-  guess, and falls back to the directory link. So does a prerelease, whose
-  artifact naming has never been exercised. On macOS the build is named as
-  the Intel one, since only an x86_64 macOS build is published and it runs
-  on Apple Silicon under Rosetta.
+P2P and network changes
+-----------------------
 
-- **The name is checked before it is shown.** A HEAD probe confirms the
-  file exists. The probe distinguishes a definite 404 from a failure to
-  find out, and fails open: only the server saying the file is not there
-  withdraws the name, because a probe that could not reach the server is no
-  evidence about the artifact.
-
-- **The download is verified against a key compiled into the binary.**
-  Releases are now accompanied by a BIP340 Schnorr signature over the
-  `SHA256SUMS` manifest, made with an air-gapped key whose x-only public
-  key is `23e6b696f2b69cd753de0d8fe3875e989085fbb6f2dc09026ba8ba1df33585db`
-  and is pinned in this client. A downloaded artifact is either proven to
-  hash to the digest that key signed for it, or it is deleted. This is a
-  second, independent signature alongside the existing OpenPGP
-  `SHA256SUMS.asc`, which remains the signature for manual verification.
-
-  Verification is entirely local: no key server, no network trust, no
-  dependency on the transport. Artifacts are staged under one directory per
-  release, other releases are pruned after a success rather than before a
-  download, and an already-staged file is recognised by hash rather than by
-  name, so a file present under the right name with the wrong contents is
-  deleted and refetched.
-
-- **The download streams to disk**, decoding a chunked body incrementally,
-  reporting progress and honouring a cancel. It writes to a `.part` file
-  and renames only once the framing proves the body complete, so an
-  interrupted download never leaves a file that looks finished.
-
-- **The GUI offers the sequence from the update dialog** and the daemon
-  from the new `downloadupdate` RPC. On completion, Windows offers to run
-  the installer, macOS to open the disk image, and Linux to show the file
-  in a folder. Linux stops there deliberately: the install shape is not
-  knowable from inside the client, so revealing the file is the honest end
-  of the sequence rather than guessing at an archive manager.
-
-Update check security and robustness
-------------------------------------
-
-The update check, which is the mechanism responsible for telling users that
-security fixes exist, is substantially hardened. Several of these were
-exploitable or user-visible in the field.
-
-- **TLS certificates are now verified and SNI is sent.** The check fetched
-  over HTTPS but authenticated nothing: the SSL context was constructed and
-  never configured, so no trust anchors were installed, verification was
-  never requested, and the hostname was never checked against the
-  certificate. Any party able to intercept the connection could present any
-  certificate and substitute the response.
-
-  The most useful thing that buys an attacker is silently suppressing
-  upgrade notices, which is the wrong failure mode for exactly this
-  mechanism. It also allowed an arbitrary version string to be injected
-  into the comparison.
-
-  Trust anchors come from the operating system rather than a bundle shipped
-  in this repository, so the trust list follows the platform's own updates
-  and revocations: OpenSSL's winstore loader over the system ROOT store on
-  Windows, Security.framework on macOS, and `SSL_CERT_FILE`/`SSL_CERT_DIR`
-  or the first well-known distribution bundle elsewhere. OpenSSL's default
-  verify paths cannot be used on any host, because `depends` bakes the
-  builder's absolute `--openssldir` into libcrypto and that directory does
-  not exist on the machine running the binary. Failure to obtain anchors is
-  fatal to the fetch rather than a downgrade to an unverified one.
-
-- **The check now has a timeout.** The fetch on this line was fully
-  synchronous, and boost.asio's synchronous calls accept none, so a server
-  that accepted the connection and then stopped responding held the caller
-  for as long as the operating system took to abandon the socket. That
-  caller was the RPC, and the GUI at startup.
-
-  Rather than write a third implementation, this release takes develop's
-  fetcher wholesale. Arriving with it: a deadline measured as time without
-  progress, a ceiling on the whole exchange to bound a server that dribbles
-  just fast enough to keep resetting the idle timer, redirect following up
-  to five hops with a fresh certificate check on each and any redirect
-  leaving HTTPS refused, chunked transfer decoding, and rejection of a
-  truncated response rather than returning it as complete.
-
-- **The response is bounded while it is read.** The body was previously
-  accumulated with no ceiling, so a hostile or broken server could make the
-  client allocate until the process died. The ceiling is one megabyte, two
-  orders of magnitude above what the real response runs to, and it is
-  enforced inside the read loop rather than after it.
-
-- **The update check no longer runs on the GUI thread.** It was performed
-  synchronously in two places, at startup during window construction and
-  again every time the update dialog was opened, freezing the window for
-  the duration. Measured at about 1.2 seconds on a working network; the
-  tail is what matters, since a server that accepts a connection and stops
-  responding froze the window for as long as the timeouts allow. It now
-  runs on a worker thread.
-
-- **A failed update check no longer displays as a successful one.** The
-  dialog tested for an `error` field while the RPC publishes `errors`, so
-  the message was never picked up. Worse, the branch that ran instead
-  compared two empty version strings, found them equal, and took the "you
-  are up to date" path, rendering as a bare `Installed version:` with
-  nothing after it. A network failure, a TLS failure and a GitHub
-  rate-limit response were all indistinguishable from a successful check.
-
-- **The pre-release warning is shown.** It was read out of the result and
-  then discarded, so a pre-release build never displayed the caution
-  telling the user not to stake or take payments on it.
-
-- **The status-bar update notice names the new version.** It interpolated
-  the local version into a string meant to name the new release, so a node
-  one version behind was told to update to the version it was already
-  running.
-
-Proof of Work verification restored
------------------------------------
-
-`CheckBlockHeader` was a stub returning `true`, so `CheckProofOfWork` was
-called nowhere in validation on this line and a block's claimed `nBits` was
-never tested against any actual work. `GetPoWHash`, the scrypt hash, was
-defined but never called from anywhere. The check was removed during the
-PoSV migration rather than adapted: the upstream line that was deleted was
-wrong for Reddcoin, because it hashed `GetHash()` where our proof of work
-is scrypt, but deleting it left nothing in its place.
-
-The check is restored in the form develop already carries: hash
-`GetPoWHash()`, skip Proof of Stake blocks, and exempt blocks at or before
-`CHECK_POW_FROM_NTIME` to match the historical chain.
-
-What this reaches is the historical Proof of Work era, heights up to
-`nLastPowHeight` of 260799 on mainnet, where blocks carry version 1 or 2.
-`CheckBlockHeader` takes a `CBlockHeader`, so the Proof of Stake predicate
-resolves to the header form, `nVersion <= POW_BLOCK_VERSION`, and every
-block produced today carries a versionbits `nVersion` of `0x20000000`. The
-check is therefore dormant for current blocks and covers exactly the range
-that was unprotected. This is the same reach the check has on develop.
-
-No reindex is required. A voluntary reindex now verifies scrypt Proof of
-Work for the historical era, which it previously skipped; the mainnet chain
-passes, so this changes nothing about which chain a node accepts, only
-about what it checks on the way.
-
-Two supporting fixes come with it:
-
-- `CheckProofOfWork` rejected out-of-range targets with `bnTarget <= 0`,
-  which for an unsigned type is only ever true for zero. A compact encoding
-  carrying the sign bit was decoded to its magnitude and then accepted as an
-  ordinary target, and one whose exponent overflows was accepted as whatever
-  decoding left behind. Both are now taken from the decoder's own flags.
-  While `CheckBlockHeader` was a stub this guarded nothing; it is now load
-  bearing.
-
-- Both nonce-grinding loops in the miner tested against `GetHash()`, which
-  is SHA256d, rather than the scrypt `GetPoWHash()`, so they satisfied a
-  target the consensus code does not check. Harmless only while the header
-  check was a stub; now that it is not, a grind against the wrong hash would
-  produce blocks the node itself rejects.
-
-Descriptor wallet key derivation
---------------------------------
-
-Descriptor wallets appended a hardcoded `0'` as the BIP44 coin type,
-inherited unchanged from Bitcoin Core, while legacy HD wallets already use
-Reddcoin's registered SLIP-0044 value of `4'`. A single seed therefore
-produced keys in two different places depending on which wallet type
-created it, and anyone restoring a descriptor wallet seed into third-party
-tooling would look under coin type 4 and see an empty wallet.
-
-Mainnet descriptor wallets now derive at `m/44'/4'/0'`, `m/49'/4'/0'` and
-`m/84'/4'/0'`. The test chains are unchanged, since their coin type is
-already 1.
-
-**Existing wallets are unaffected and no migration is needed.** A
-descriptor string is built once at wallet creation and written to the
-wallet database; loading a wallet reads the stored string back, so wallets
-created before this change keep deriving where their keys already are. Only
-newly created descriptor wallets use `4'`. Encrypting an unencrypted
-descriptor wallet already rotates to fresh descriptors under a new seed;
-those now use `4'` as well, and the pre-encryption descriptors are retained
-as inactive managers so existing coins stay spendable.
+- A block that arrives before its parent no longer stays requested after
+  it has been connected. The node logged "Timeout downloading block" and
+  disconnected the peer that had sent it, which stalled block download.
 
 New and Updated RPCs
 --------------------
 
-- `checkupdates` gains seven result fields, so a node can say which of the
-  files in a release directory the machine asking actually needs:
+- `getdeploymentinfo` reports each versionbits deployment with its state,
+  the signalling in the current window and the last completed windows,
+  and bits this release does not know.
 
-      hosttriplet          the host triplet this build targets
-      platform             short platform name used in artifact filenames
-      guiartifact          the file a reddcoin-qt user should install
-      guiartifactlink      its direct download link
-      daemonartifact       the file a reddcoind user should install
-      daemonartifactlink   its direct download link
-      artifactbytes        size of the GUI artifact, or -1 if not established
+- `getblocktemplate` reports `coinstakevalue` for proof-of-stake templates.
 
-  Both surfaces are reported rather than the node guessing which one the
-  caller is, because this RPC is reachable from `reddcoin-cli` and from the
-  Qt console alike. On Linux the two are equal, since one tarball carries
-  both binaries.
-
-  Every field is present and empty rather than absent when unknown, so the
-  shape of the result does not depend on whether the check succeeded, which
-  matches how the existing fields behave.
-
-- `downloadupdate` is new. It fetches the current release, checks it against
-  the signing key built into the binary, and reports where the verified file
-  is. It installs nothing: this client never replaces its own files. It
-  takes one optional argument, `daemon` (the default) or `gui`, selecting
-  which build to fetch; the two are the same file on Linux, while on Windows
-  and macOS the GUI build is the installer or disk image and the daemon
-  build is the archive.
-
-  Re-running is cheap: an artifact already downloaded and still hashing
-  correctly is not fetched again. `verified` in the result is always true,
-  because a file that did not verify is deleted rather than reported.
-
-  The version is not a caller-supplied parameter. Taking one would let the
-  RPC be pointed at anything on the server, and the answer to "which
-  release" belongs in one place.
+- `getblock` with verbosity 2 and `getblockstats` work on proof-of-stake
+  blocks. `getblockstats` averages fees and sizes over the transactions it
+  counts.
 
 - `createwallet` can make and restore mnemonic wallets, which until now only
   the wallet creation wizard could. Its new arguments are `wallet_type`
@@ -457,165 +245,6 @@ New and Updated RPCs
   scanned from the start of the chain.
 
 - `getwalletinfo` gains `hd_type`: `bip32`, `bip39`, `bip44`, or `none`.
-
-Release process
----------------
-
-`contrib/release-signing/sign-release-manifest.py` is added: the offline
-tool that generates the release key, derives its public key, and produces
-the BIP340 Schnorr signature clients verify. The format is specified in
-REP-1018 and the purpose value it derives under in REP-0005. The key is
-derived from a 24-word BIP39 mnemonic held air-gapped, generated either
-from the platform CSPRNG or from externally supplied entropy.
-
-The documented procedure now covers key generation, which was previously
-the one step nothing described, and requires restoring the paper backup and
-confirming it derives the same key before that key is recorded. A backup
-that has never been restored is a hypothesis.
-
-One correction to the existing procedure travels with it. This line's
-release process said to build the published OpenPGP manifest with
-
-    cat "$VERSION"/*/all.SHA256SUMS.asc > SHA256SUMS.asc
-
-which signs a file that is not the one served: `all.SHA256SUMS` carries the
-codesignature and debug entries and the published `SHA256SUMS` does not.
-The difference varies per release, so this can appear to work and then
-produce a BAD signature on the next one. The publishing, signing and
-verification sections have been brought across whole.
-
-Build System
-------------
-
-- **OpenSSL is updated from 1.1.1s to 3.5.7.** 1.1.1 went out of support in
-  September 2023 and stopped receiving fixes of any kind, including for
-  security. The download had also stopped working: openssl.org now redirects
-  to GitHub, and there is no usable mirror since Bitcoin Core dropped
-  OpenSSL and stopped carrying the tarball, so the fetch failed against the
-  recorded URL.
-
-  3.5.7 is the current long term support release. The 3.x series needs
-  `--libdir=lib`, since it otherwise installs into `lib64` on 64-bit targets
-  while everything else in `depends` uses `lib`, which is also the only
-  library path the build is given and which breaks Boost detection. boost
-  1.71, which `depends` pins, predates OpenSSL 3.0 and its SSL wrapper still
-  calls functions the 3.x series deprecated, so the include is wrapped in a
-  diagnostic guard to keep those warnings out of `-Werror` builds. OpenSSL
-  is reached only through `boost::asio::ssl` in the update check, so nothing
-  else in the tree is affected by the change of major version.
-
-- `configure` defines `HOST_TRIPLET` from the autoconf host, next to the
-  existing `AC_CANONICAL_HOST`. `TARGET_OS` was too coarse: it cannot
-  distinguish x86_64 Linux from aarch64 Linux, and the published artifacts
-  differ per triplet.
-
-- `CRYPT32.dll` is added to the Windows allowed-libraries list in
-  `symbol-check.py`. Linking crypt32 for OpenSSL's winstore certificate
-  loader adds it to the imports of `reddcoind.exe` and `reddcoin-qt.exe`.
-  It ships with every supported version of Windows, so it carries no new
-  runtime requirement. No equivalent change is needed on macOS, where
-  Security and CoreFoundation are already on the Mach-O allow list.
-
-GUI
----
-
-- **The wallet staking icon no longer vanishes for the rest of the
-  session.** Removing a wallet hid it and nothing ever showed it again, so
-  the first wallet unload of a session took the icon away for every wallet
-  rather than just the one that went, along with the click target for
-  enabling and disabling staking. The refresh path set the tooltip and the
-  pixmap but never visibility, so the icon had no way back.
-
-- **The HD and encryption icons come back too.** These are hidden on the
-  same path and, unlike the staking icon, are not missing a `show()`: their
-  refresh is only reached from signals that a wallet removal does not emit
-  for the wallet that remains, and switching wallets emits nothing either.
-  In practice they returned only on a lock, unlock or encrypt of the
-  remaining wallet, on loading another wallet, or on a restart. The
-  encryption icon is the click target for the lock context menu, so the
-  quick lock and unlock control went with it. This one is inherited from
-  upstream, which hides the same two icons with no refresh.
-
-Test and development changes
-----------------------------
-
-This line's unit test suite did not run to completion. Four stacked defects
-are fixed, three of them in the code under test rather than in the tests.
-
-- `RegenerateCommitments` erased `tx.vout` at the witness commitment index
-  without checking whether a commitment was present. That index is -1 when
-  it is not, as on pre-segwit regtest blocks, so the erase ran on an
-  out-of-bounds iterator, corrupted the heap and aborted with "double free
-  or corruption" when the transaction was destroyed. This crashed the first
-  block of the chain fixture and took down the Qt wallet test in
-  `make check`. The upstream guard is restored.
-
-- The chain test fixture set mock time to a hardcoded 2020-08-31 while the
-  regtest genesis block is dated 2022-01-19. Since a new block's timestamp
-  is floored at the previous block's median time past plus one, every block
-  the fixture mined was dated roughly 507 days beyond the mocked "now" and
-  was rejected as `time-too-new`. Nothing connected, the chain stayed at
-  genesis, and the following assertion fired. This was masked until now by
-  the out-of-bounds erase above, which aborted the process first. The start
-  time is now taken from the genesis block.
-
-- Several test files were still the unadapted upstream versions, asserting
-  Bitcoin's numbers against Reddcoin's consensus rules. `pow_tests` expected
-  Bitcoin's retarget results from a function that is a stub here, since
-  Reddcoin uses Kimoto Gravity Well; `validation_tests` expected Bitcoin's
-  50 COIN initial subsidy and halving schedule rather than Reddcoin's
-  genesis, premine and bonus schedule. Both take develop's adaptations, so
-  the two lines agree on what the rules are.
-
-- `interfaces_tests`, `wallet_tests` and the Qt wallet test hardcoded a
-  chain height of 100 and indexed the chain accordingly. The fixture mines
-  `nCoinbaseMaturity` blocks, which is 60 on regtest, so the assertions were
-  wrong and the indexing walked off the end of the chain, turning the
-  failure into a segfault. These now take the height from the chain rather
-  than restating it, so they follow the fixture instead of a number kept in
-  step by hand.
-
-New coverage:
-
-- Four cases covering the restored Proof of Work check and each condition
-  that switches it off. Each asserts its own premise, so none can quietly
-  stop testing anything if the hash or the target changes.
-- Table-driven coverage of the host-triplet-to-artifact mapping over every
-  host in the guix `HOSTS` list, with each expected filename taken from the
-  published 4.22.9.4 `SHA256SUMS`.
-- Release manifest verification, including a case that embeds the real
-  published 4.22.9.4 manifest and signature and checks they verify against
-  the pinned key.
-- Update check parsing, download and staging.
-- Descriptor wallet key origin paths for each output type on mainnet,
-  testnet and regtest.
-- The ordering the `unloadwallet` startup-race fix relies on, asserted by
-  reading the unloading flag from inside the notification itself.
-
-One unit test was performing real DNS and TLS on every run, while carrying a
-comment claiming no network was reached. It is removed; what it asserted is
-already covered by a case that is rejected before anything is fetched. Test
-suites were verified inside a network namespace with no connectivity rather
-than by reasoning about them.
-
-A new debug-only option, `-stakerstartdelay=<n>`, pauses each staking
-thread for `<n>` milliseconds before it subscribes to its wallet's unload
-notification. That widens the startup window so an unload can be landed
-inside it deliberately, which is how the `unloadwallet` race above was
-reproduced and confirmed by hand. It defaults to 0 and is hidden from
-`-help` unless `-help-debug` is passed.
-
-Low-level changes
-=================
-
-RPC
----
-
-- The update check moves out of `rpc/server.cpp` into
-  `src/node/update_check.cpp`, matching develop byte for byte apart from
-  two forced differences. `checkforupdatesinfo` stays behind as a
-  forwarder, so the Qt call sites are untouched. `rpc/server.cpp` no longer
-  pulls in boost.asio, OpenSSL, the CA store or the artifact mapping.
 
 Wallet
 ------
@@ -653,21 +282,6 @@ Wallet
   once with 4.22.9.5 to recover the funds, then send them to a new wallet
   made with this version. Wallets with no mnemonic passphrase, or a plain
   ASCII one, are not affected.
-
-- `AbandonTransaction` gains an overload taking a `WalletBatch`, so a sweep
-  costs one database transaction rather than one per transaction abandoned.
-  `ReacceptWalletTransactions` uses it.
-
-- A staking wallet re-stakes an input whenever its previous coinstake was
-  orphaned, and reported that with the inherited upstream conflict wording,
-  which on Reddcoin reads like a double spend for what is the expected
-  outcome of normal staking. One mainnet node logged 496 of these in ten
-  days with nothing wrong. The inherited line is left untouched so it stays
-  diffable against Core, and is followed by a second line for the case that
-  is provably benign: a confirmed coinstake displacing a wallet coinstake
-  over the same input, which only this wallet could have signed. A coinstake
-  conflicting with an ordinary spend stays a real conflict and keeps the
-  bare message.
 
 - `sethdseed` is refused on a wallet created from a mnemonic (`hd_type`
   `bip39` or `bip44` in `getwalletinfo`). All keys of such a wallet come from
@@ -908,19 +522,16 @@ Wallet
     an `hd_account` above 0 are refused. Use a separate wallet to keep funds
     apart.
 
+- Wallet files are no longer written back whole every two seconds after
+  a change, only the pages that changed.
+
+- An encrypted wallet with a plain HD seed loads without losing its seed.
+
+- The scrypt scratchpad is no longer on the stack, which crashed builds
+  with a small thread stack (the Alpine Docker image).
+
 GUI
 ---
-
-- The update dialog takes an `auto_check` parameter, defaulted on, so it can
-  be constructed in tests without performing network requests. Without it
-  the dialog tests took eleven seconds of real network traffic; they now run
-  in 82 milliseconds.
-
-- The download runs on a worker thread, since staging blocks for as long as
-  a 29 MB transfer takes. Progress is thinned to whole percentage points,
-  because the underlying callback fires around 180 times a second, and
-  cancelling sets a flag the worker polls between reads rather than tearing
-  down an in-flight operation.
 
 - The debug window has a new **Network Upgrades** tab (Window > Network
   Upgrades, Ctrl+U). It lists every versionbits deployment this release
@@ -983,62 +594,342 @@ GUI
   nothing was found: a wrong wallet type or mnemonic passphrase restores an
   empty wallet without an error.
 
-4.22.9.5 change log
+- The transaction list and the minting table update only the rows a new
+  block changes, so the GUI stays responsive while blocks arrive.
+
+- Theme and icon colours follow the selected style, and the toolbar shows
+  the ReddCoin wordmark, sharp at any display scaling.
+
+Build and testing
+-----------------
+
+- The macOS release is notarized and its standalone binaries are signed,
+  and Guix builds for `arm64-apple-darwin`.
+- Every pull request into the release line is built and tested on GitHub
+  Actions, with the unit, Qt and functional test suites.
+
+4.22.9.6 change log
 ===============
 
 A detailed list of changes in this version follows. To keep the list to a manageable length, small refactors and typo fixes are not included, and similar changes are sometimes condensed into one line.
 
-### Reddcoin commit history 4.22.9.5
- - #156a734f4 wallet: abandon orphaned coinstakes when their block is disconnected (John Nash)
- - #ed39c298e pos: fix the staking thread lifecycle (John Nash)
- - #30eb2d50c pos: restart a wallet's staking thread from setstaking (John Nash)
- - #63ce42800 pos: stop a wallet's staking thread when the wallet is unloaded (John Nash)
- - #8959c65dc gui: keep the wallet staking icon after a wallet is unloaded (John Nash)
- - #1aba33cc1 gui: restore the HD and encryption icons after a wallet is unloaded (John Nash)
- - #ada47c598 gui: name the available version in the update notice (John Nash)
- - #70430cc73 depends: update openssl to 3.5.7 (John Nash)
- - #b9c26e437 rpc: verify TLS certificates and send SNI in the update check (John Nash)
- - #7f6429252 contrib: allow CRYPT32.dll in the Windows symbol check (John Nash)
- - #a11851939 wallet: name the routine re-stake behind a coinstake conflict (John Nash)
- - #63a3607dc miner: use the template's parent when rewriting the coinbase height (John Nash)
- - #645e76f66 build: export the host triplet to C++ as HOST_TRIPLET (John Nash)
- - #9bd23eec5 node: map the host triplet to its published release artifacts (John Nash)
- - #361c6e74a rpc: name the exact artifact this host needs in checkupdates (John Nash)
- - #47cef7a1c qt: name the build this machine needs in the update dialog (John Nash)
- - #6e8c1cc2b qt: read the update check's error field under the name it is published (John Nash)
- - #33e037a3b qt: show the pre-release warning in the update dialog (John Nash)
- - #81ae51ba3 rpc: bound the update check's response (John Nash)
- - #792d20b2b contrib: sign the release manifest for the client (John Nash)
- - #fa32e3a6b contrib: add the missing key generation step (John Nash)
- - #06c8580d3 doc: record the production release key (John Nash)
- - #2b36f3b49 node: give the update check a timeout, by aligning it with develop (John Nash)
- - #c1363ecda node: stream a download to disk, with progress and cancel (John Nash)
- - #13682fecb node: check the artifact is there before naming it (John Nash)
- - #97fe2d997 node: verify a release manifest against the pinned key (John Nash)
- - #764d36529 node: download, verify and stage a release artifact (John Nash)
- - #9b53229c4 rpc: add downloadupdate, which fetches and verifies a release (John Nash)
- - #bb1137917 qt: offer to download and verify the update from the dialog (John Nash)
- - #72fc03bc0 qt: run the update check off the GUI thread (John Nash)
- - #b851d9524 qt: hand the verified build to the platform (John Nash)
- - #4e1ff784d qt: include <memory> where the test uses unique_ptr (John Nash)
- - #259470128 test: stop a unit test performing real network requests (John Nash)
- - #9c9fb00d9 miner: guard witness commitment erase in RegenerateCommitments (John Nash)
- - #5c9e1763c qt: adapt the wallet test to this line's chain fixture (John Nash)
- - #5febdbe13 test: start the chain fixture's clock after genesis (John Nash)
- - #9511aa084 validation: verify proof of work in CheckBlockHeader (John Nash)
- - #f2a94f71c mining: grind the scrypt hash rather than SHA256d (John Nash)
- - #5f8aedb08 test: cover the proof of work check in CheckBlockHeader (John Nash)
- - #62f6a9336 pow: reject negative and overflowing compact targets (John Nash)
- - #04e692553 test: adapt upstream difficulty and subsidy expectations (John Nash)
- - #c8ea83226 test: follow the chain height rather than restating it (John Nash)
- - #d103d3f54 wallet: derive descriptor wallets at Reddcoin's coin type (John Nash)
- - #786f36227 staker: stop unloadwallet hanging on a starting staking thread (John Nash)
+### Reddcoin commit history 4.22.9.6
+ - #e72ff455b qt: time the per-block transaction table refresh (John Nash)
+ - #c71b8814f qt: refresh only the transaction rows a new block can change (John Nash)
+ - #1986a7553 qt: answer address label lookups from the model's own index (John Nash)
+ - #12b414b25 qt: skip the search strings when the transaction filter has no search (John Nash)
+ - #199b355b0 staker: publish the stake weight from the search pass (John Nash)
+ - #4dc5da5d2 test: cover the published stake weight's known and unknown states (John Nash)
+ - #d79c64aab staker: publish the weight on passes that find a kernel too (John Nash)
+ - #6713b87c7 wallet: stop asking the chain whether a confirmed transaction is final (John Nash)
+ - #68106c470 test: pin trust and availability without the finality check (John Nash)
+ - #5fa867fc3 crypto: keep the scrypt scratchpad off the stack (John Nash)
+ - #e856ed169 test: hash a proof-of-work header on a small thread stack (John Nash)
+ - #ebc757fbc test: round the small-stack guard up to a whole page (John Nash)
+ - #812c67421 pos: split CreateCoinStake into collect, search and build (John Nash)
+ - #3e1f2f087 staker: search for a kernel without holding the wallet lock (John Nash)
+ - #1882cdb71 test: pin the stake candidate, search and build contract (John Nash)
+ - #ded816711 staker: annotate BuildCoinStake's lock requirements (John Nash)
+ - #0e52c183e qt: build the minting table from unspent outputs and update it by row (John Nash)
+ - #707c21ce9 wallet: write only the changed pages in the periodic flush (John Nash)
+ - #5cd3426eb macdeploy: notarize the app bundle when creating the detached signature (John Nash)
+ - #e0eee7c93 guix: update signapple to 0.2.0, built on the pinned python 3.8 (John Nash)
+ - #4ca5bae14 guix: codesign the standalone macOS binaries (John Nash)
+ - #58301c88d guix: drop the packages only the old signapple used (John Nash)
+ - #4b4bc5340 devtools: make security-check work on LIEF 0.13 and newer (John Nash)
+ - #b61610e40 pos: take a side-chain kernel's stake modifier from its own chain (John Nash)
+ - #7f3ea4226 pos: look up a side-chain kernel's coin on its own chain (John Nash)
+ - #8763dfc00 guix: fetch the pinned Guix from Codeberg (John Nash)
+ - #0d0d33b75 build: use macOS 11 SDK (Xcode 12.2) (John Nash)
+ - #c21e6a316 depends: support the arm64-apple-darwin host (John Nash)
+ - #1863bd19f contrib: support arm64 darwin in security checks (John Nash)
+ - #eab4570ff guix: use autoconf 2.71 (John Nash)
+ - #758e2410b guix: drop the darwin version from the x86_64 macOS host (John Nash)
+ - #4581af493 guix: name the macOS outputs after the host (John Nash)
+ - #74ff4deae node: look up the macOS release files by their new names (John Nash)
+ - #5e08e599d doc: publish the signed macOS files under their old names too (John Nash)
+ - #beb1cfb7f guix: add arm64-apple-darwin host (John Nash)
+ - #66eafc7de macdeploy: keep the signatures of each architecture apart (John Nash)
+ - #63c3b63d2 doc: sign and publish the arm64-apple-darwin build (John Nash)
+ - #8e232c1e4 node: offer the arm64 macOS build to arm64 nodes (John Nash)
+ - #370f30d05 depends: use latest config.guess and config.sub for cctools (fanquake)
+ - #a0691fe8c build, qt, macOS: Don't pass -device-option when building natively (Hennadii Stepanov)
+ - #a2edcf1ec pos: stake every available coin, so a locked coin no longer stops staking (John Nash)
+ - #225de5163 pow: honor fPowNoRetargeting in GetNextWorkRequired on regtest (John Nash)
+ - #3bd3a5286 wallet: wait for a spend to leave the mempool before abandoning its coinstake (John Nash)
+ - #b4e469853 build: compile with -ffp-contract=off (John Nash)
+ - #6845224c2 doc: Apple Silicon native build notes (John Nash)
+ - #0c38f6fc1 test: pin the integer results of floating-point consensus code (John Nash)
+ - #35ab742dc build: use SSE2 floating point on 32-bit x86 (John Nash)
+ - #2e5ac05cf test: suppress the intended wraparound in fp_consensus_tests (John Nash)
+ - #ea558620f fix getblock verbosity=2 for stake transactions (John Nash)
+ - #b3fc414f1 fix: Skip coinstake in getblockstats fee calculations (John Nash)
+ - #f80722685 fix: Add coinstake sigops entries to block template for PoS blocks (John Nash)
+ - #f4fdffc39 fix: Prevent SetSeedFromSeedId crash on encrypted wallet load (John Nash)
+ - #74a180ec8 test: an encrypted wallet keeps its HD seed when loaded (John Nash)
+ - #675fd39f5 pos: collect block transaction fees into the coinstake (John Nash)
+ - #6fe5ab1c7 rpc: stake from the requested wallet in generatetoaddress (John Nash)
+ - #f2de582a1 wallet: stop reading -hdseed, -mnemonic and -mnemonicpassphrase (John Nash)
+ - #5ac1f5714 wallet: drop a mask that does nothing from the BIP44 key path read (John Nash)
+ - #174b00f77 rpc: refuse sethdseed on a wallet created from a mnemonic (John Nash)
+ - #ded84b184 wallet: do not fail when a key of a seed that cannot be derived from is used (John Nash)
+ - #87cbd92da wallet: release a wallet whose load failed after it was attached to the chain (John Nash)
+ - #55c114443 wallet: give a derived key the path of its own index only (John Nash)
+ - #5e724c4ad wallet: put right at load the over-long key paths earlier versions wrote (John Nash)
+ - #6865b66b6 wallet: take the wallet lock before the batch when the best block is written (John Nash)
+ - #80d410fc0 wallet: say when a plain wallet has keys of its seed on two kinds of path (John Nash)
+ - #846da7034 doc: release notes for the key-path fix and the lock at chain-state writes (John Nash)
+ - #50333664c test: run the wallet tool through the framework's command runner (John Nash)
+ - #5454949ce test: take develop's functional test suite (John Nash)
+ - #c7fdb9814 test: run nodes with develop's regtest deployment schedule (John Nash)
+ - #7e717f9d5 test: refresh the coin list before the second large block (John Nash)
+ - #96f62b188 test: wait for late walletnotify writes before clearing the directory (John Nash)
+ - #9a7909793 test: lock us0 while the wallet funds its own txn in mempool_unbroadcast (John Nash)
+ - #384c31190 test: check the dev fund share of coinstake fees exactly (John Nash)
+ - #1f7524a30 test: take the tests that fail on this line out of the default run (John Nash)
+ - #291a409f9 pos: do not count the genesis block as having generated a stake modifier (John Nash)
+ - #05324ea6e test: run wallet_basic.py --legacy-wallet in the base list again (John Nash)
+ - #3f583a259 ci: build every PR into the release line on GitHub Actions, tests off (John Nash)
+ - #2ab252940 depends: silence GCC 12 array-bounds error in libxkbcommon (John Nash)
+ - #bd81edb34 contrib: fix install_db4.sh config.guess/sub download from savannah (John Nash)
+ - #9545a6c12 contrib: take config.guess and config.sub from the tree, not savannah (John Nash)
+ - #67fc44d2a contrib: check the BDB tarball with shasum on macOS (John Nash)
+ - #4fb21c33a build: stop asking for a Boost.System library (John Nash)
+ - #af792b04e build: split the joined lines in the Qt test file lists (John Nash)
+ - #d704527bc lint: let check-doc.py accept the ignored seed options (John Nash)
+ - #ecb00a29f doc: keep the @par paragraph on the line after its title (John Nash)
+ - #e8223148a net: fix thread-safety analysis error in ProcessMessage (John Nash)
+ - #19fab632b rpc: drop the update check's unused response limit from server.cpp (John Nash)
+ - #8c8664060 ci: install zlib in the TSan job (John Nash)
+ - #c4a9f01bc upnp: accept the miniupnpc 2.2.8 API (John Nash)
+ - #d8bfc51d1 ci: leave the no-wallet job out on the release line for now (John Nash)
+ - #b555c3ef0 node: verify the update host with host_name_verification on Boost 1.73+ (John Nash)
+ - #08af2300e wallet: drop the Boost.Filesystem names removed in 1.85 (John Nash)
+ - #08ed307f2 lint: allow boost/version.hpp, and reword a comment codespell reads (John Nash)
+ - #5139ca6db wallet: annotate GetEncryptionKey with the lock its reference needs (John Nash)
+ - #c553a4f76 util: return the cached directory paths by value (John Nash)
+ - #b52471419 test: name Boost.Process v1 in the system test too (John Nash)
+ - #d19445b98 devtools: take develop's test-security-check.py (John Nash)
+ - #1282de616 test: fix uint256 operator< bug and add comprehensive uint512 tests (John Nash)
+ - #7e995cdf9 test: read the expected cheap hash with ReadLE64 (John Nash)
+ - #a223361a4 validation: set nTimeMax during block index creation (John Nash)
+ - #3cac3a4cc script: restore the final stack check in VerifyScript (John Nash)
+ - #eeff5a716 consensus: range check the output total before each addition (John Nash)
+ - #a7c7cf19b policy: keep CFeeRate arithmetic within int64_t (John Nash)
+ - #14b498910 test: cover the CheckTransaction output total range check (John Nash)
+ - #71a8a13af test: update bloom_create_insert_key test to use Reddcoin private key (John Nash)
+ - #f3977014e test: convert Bitcoin WIF keys to Reddcoin format in descriptor_tests (John Nash)
+ - #394708d1a test: fix key_io test vectors for Reddcoin (John Nash)
+ - #ea3c52656 test: update message verification test vectors for Reddcoin addresses (John Nash)
+ - #5c3de586b test: update Taproot address in script_standard_tests for Reddcoin (John Nash)
+ - #ce2fd07f0 test: convert Bitcoin WIF keys to Reddcoin and fix CLI typo in rpc_tests (John Nash)
+ - #98fd384ec test: convert Bitcoin WIF keys and addresses to Reddcoin in key_tests (John Nash)
+ - #98d61bc9c test: add Reddcoin PoS fields to Coin serialization test data (John Nash)
+ - #5a44d2c98 test: add vchBlockSig field to TestHeaderAndShortIDs class (John Nash)
+ - #868d73b6b test: manually serialize transaction in SignatureHashOld to exclude nTime (John Nash)
+ - #3b94986db test: ensure nTime is non-zero for PoS transactions in RandomTransaction (John Nash)
+ - #dbccb14e5 test: regenerate sighash.json test vectors for Reddcoin (John Nash)
+ - #bbf0662bb test: fix transaction_tests for Reddcoin PoS transaction format (John Nash)
+ - #f757e9797 test: adjust stale_tip_peer_management for Reddcoin block timing (John Nash)
+ - #26f29f678 test: reddcoin specific blocks and filters (John Nash)
+ - #45c8e92fc test: fix txvalidation_tests for Reddcoin transaction format and regtest mode (John Nash)
+ - #3bec023b1 test: drop signet_parse_tests and use the line's assumeutxo values (John Nash)
+ - #59fa43a8b test: place hasBlocks heights relative to the 60-block fixture tip (John Nash)
+ - #e48909f1d test: describe the placeholder nTime in txvalidation_tests (John Nash)
+ - #ccfccf211 test: comprehensive rewrite of psbt_wallet_tests for Reddcoin (John Nash)
+ - #a987b252d test: adapt wallet_tests to the 60-block fixture and Reddcoin rewards (John Nash)
+ - #19b748959 test: fixed block chain building: (John Nash)
+ - #197cd558c test: use GetBlockSubsidy for dynamic block reward in miner tests (John Nash)
+ - #db838cb56 test: validate miner_tests templates directly on this line (John Nash)
+ - #c77155c20 fix: adapt validation_block_tests for PoS consensus (John Nash)
+ - #5dfba2af9 test: drop unused processed result in validation_block_tests (John Nash)
+ - #1eaf5d510 test: screen BLOCK_FAILED_MASK in processnewblock_signals_ordering (John Nash)
+ - #3092e3983 test: pay the subsidy for the block's real height in validation_block_tests (John Nash)
+ - #bcbf704d6 test: keep Boost.Test checks off the worker threads in validation_block_tests (John Nash)
+ - #75f50f62f test: build TestChain100Setup to height 100 with PoS blocks (John Nash)
+ - #3f6a35992 test: use stakeBlocks in findCommonAncestor test (John Nash)
+ - #335a4fdb2 fix: blockfilter index tests to use Scrypt PoW (John Nash)
+ - #fd5c75972 test: update blockfilter_index_tests to use PoW-only chain (John Nash)
+ - #94ca986ce test: use CreateAndProcessPoSBlock in coinstatsindex test (John Nash)
+ - #1320f0b77 test: fix txindex_tests for Reddcoin PoS consensus (John Nash)
+ - #043a32968 fix: adapt txvalidationcache_tests for PoS consensus (John Nash)
+ - #e0020a457 test: adapt chainstatemanager snapshot test for PoS consensus (John Nash)
+ - #ac84eea7a test: Find unspent coinbases for PoS-compatible test setup (John Nash)
+ - #1c53af4fe test: take develop's index and chainstatemanager tests for the PoS fixture (John Nash)
+ - #003754ca4 chainparams: set the regtest height-110 assumeutxo hash to the test chain's (John Nash)
+ - #423c532fa test: fix importmulti_rescan deadlock by cleaning up m_wallet (John Nash)
+ - #478a6667c test: clean up m_wallet in importwallet_rescan test (John Nash)
+ - #9d1efc28a test: adapt wallet_tests to the PoS TestChain100Setup (John Nash)
+ - #29d9f3151 test: keep the PoS fixture's staking wallet private and its blocks clean (John Nash)
+ - #340b20442 test: adapt interfaces, sethdseed and txvalidationcache tests to the PoS fixture (John Nash)
+ - #bbce8a16f qt/test: drop the extra PoW blocks from the wallet GUI test (John Nash)
+ - #860551648 qt/test: take develop's wallet GUI tests (John Nash)
+ - #ffc6f046e bench: set up chain params before reading Params() in AssembleBlock (John Nash)
+ - #5218672df bench: fix out-of-range vector access in AssembleBlock (John Nash)
+ - #f31f5ca24 bench: cap AssembleBlock mine loop at nLastPowHeight (RED-47) (John Nash)
+ - #34ad7769f bench: replace Bitcoin sample block with real Reddcoin block 4953811 (John Nash)
+ - #fbd08db56 bench: use a valid Reddcoin regtest address for the wallet balance benchmark (John Nash)
+ - #3242183a3 bench: cap WalletBalance setup mining within the PoW range (John Nash)
+ - #23a72b557 test: annotate the miner_tests template check with cs_main (John Nash)
+ - #37fe421b1 net: Make p2p timeout mockable and type safe (John Nash)
+ - #d6e90e0c0 index: don't rewind to a null tip on a stale genesis BlockConnected (John Nash)
+ - #3ea65e764 ci: run the tests on the release line (John Nash)
+ - #abd06ad4d ci: fetch Reddcoin's previous release, not Bitcoin's (John Nash)
+ - #03a05c5dc ci: try more than one source for a previous release (John Nash)
+ - #df22a61e0 test: adapt bitcoin-util-test for ReddCoin (binary name, addresses, tx format) (John Nash)
+ - #e389f96ed test: pin the util test vectors to this line's version 2 transactions (John Nash)
+ - #06d663176 test: add ConnmanTestMsg::SetPeerConnectTimeout (John Nash)
+ - #ba8a35dcc test: Fix outbound_slow_chain_eviction with mocktime (John Nash)
+ - #042220794 test: list the two develop-only compat tests as known failing (John Nash)
+ - #ad266f714 ci: create the Wine prefix before the Win64 unit tests (John Nash)
+ - #11539b775 test: keep RPCs covered only by known-failing tests out of the coverage gate (John Nash)
+ - #93c495fed test: let the wallet catch up before staking a test block (John Nash)
+ - #de2d358ac validation: warn about unknown rule changes earlier, and say what to do (John Nash)
+ - #1d24b3785 test: cover the upgrade warnings at every stage (John Nash)
+ - #16d84062d versionbits: count per-bit signalling for the current and previous period (John Nash)
+ - #4aff1e804 miner: honour -blockversion on regtest again (John Nash)
+ - #a927e9c9d rpc: add getdeploymentinfo with signalling for every bit (John Nash)
+ - #44004d423 test: settle block relay before mocktime moves in rpc_getdeploymentinfo (John Nash)
+ - #75cdf45a0 rpc: report coinstakevalue in getblocktemplate (John Nash)
+ - #bfbd2090e validation: skip the PoS block signature only when fCheckPOW is unset (John Nash)
+ - #080d96286 test: move the coinstake time with the block in mining_basic (John Nash)
+ - #b2498dfcb test: carry the block signature in a hand-built compact block (John Nash)
+ - #aa0ffc8b6 test: submitheader is covered by mining_basic again (John Nash)
+ - #c151f12c0 node: report when a deployment's current state began (John Nash)
+ - #33cef385a qt: add a Network Upgrades tab to the debug window (John Nash)
+ - #c71a833f6 qt: fix theme/style coordination and icon re-colorization (John Nash)
+ - #5d6301869 node: report which kinds of warning are up (John Nash)
+ - #999fa2c0b qt: add a network upgrade indicator to the status bar (John Nash)
+ - #2151a28ea rpc: report signalling for the last completed periods (John Nash)
+ - #7d9c89399 qt: show each deployment's signalling history in the Network Upgrades tab (John Nash)
+ - #9a380f6d3 validation: warn when a chain with more work isn't followed (John Nash)
+ - #664734c87 qt: show the heavier chain warning in the status bar indicator (John Nash)
+ - #8dd08b37e validation: warn on deep reorgs (John Nash)
+ - #b64d4de8a qt: show the deep reorg warning in the status bar indicator (John Nash)
+ - #ec27c39e0 validation: add -forknotify for fork and reorg warnings (John Nash)
+ - #33d8f2bd7 policy: don't relay or mine v1 or nTime-0 transactions in the PoS era (John Nash)
+ - #73fc6224b test: use v2 transactions in tx_mempool_block_doublespend (John Nash)
+ - #a59a7b293 test: use a v2 transaction for the BIP68 case in mempool_accept (John Nash)
+ - #ab326e040 test: return the tracked-separately tests to the default run (John Nash)
+ - #3aa8db9e6 pos: guard the inflation measurement against a short chain (John Nash)
+ - #3f1d7c835 rpc: honour the height argument on the inflation RPCs (John Nash)
+ - #db528218f test: return rpc_inflation to the default run (John Nash)
+ - #cbaf1bf95 test: run the BIP68/CSV tests with the v2 threshold (John Nash)
+ - #30a31b0a0 validation: verify scripts during initial block download (John Nash)
+ - #0ef24b418 consensus: apply witness rules once SegWit is active (John Nash)
+ - #c05d01af8 test: make the new functional tests executable (John Nash)
+ - #ebbaccc8b test: set mocktime before connecting nodes in feature_fee_estimation (John Nash)
+ - #9e3f6582c test: advance the clock one second in p2p_invalid_block's future-time step (John Nash)
+ - #d0cb3af31 pos: sync the wallet to the tip before building a stake block (John Nash)
+ - #f10ad876b test: run feature_nulldummy, feature_reindex and rpc_getchaintips again (John Nash)
+ - #6904259a3 net: close the request of a block that arrived before its parent (John Nash)
+ - #4db8d5d4f rpc: average getblockstats over the transactions it counts (John Nash)
+ - #58c654619 wallet: remove debug code that prints a mnemonic and its seed (John Nash)
+ - #82a7159a7 rpc: say that a mnemonic wallet keeps its seed when it is encrypted (John Nash)
+ - #b3662edf1 wallet: keep no copy of a seed key in a chain once the wallet is encrypted (John Nash)
+ - #a7a5f3890 wallet: give Berkeley DB memory that is zeroed and cleansed (John Nash)
+ - #6df9da868 test: no memory of the process in the files of a Berkeley DB wallet (John Nash)
+ - #93f300e31 test: page gaps on this line, with a plain HD wallet as the source (John Nash)
+ - #6a58f053a depends: BDB_UMRW, to build Berkeley DB with UMRW defined (John Nash)
+ - #47d06152e wallet: a record and a flag for the encrypted secrets of an HD chain (John Nash)
+ - #f88ce3f5c wallet: keep the seed of an encrypted wallet encrypted (John Nash)
+ - #b6fd7d94d wallet: take the wallet lock before opening an address book batch (John Nash)
+ - #a7ad87b4b wallet: finish a rewrite that is still owed, and let SQLite drop its journal (John Nash)
+ - #68c150f2e wallettool: salvage keeps the encrypted secrets of an HD chain (John Nash)
+ - #384e1b6e9 wallet: tell the owner where the seed of a wallet is kept (John Nash)
+ - #a42af3091 test: every state a wallet's seed can be found in, and a move that fails (John Nash)
+ - #d8386f88b wallet: owe the rewrite after encryptwallet as after a move at unlock (John Nash)
+ - #f4b69c948 wallet: keep the kind of a wallet whose flag could not be put back (John Nash)
+ - #b514ba927 wallet: flag a salvaged wallet that kept its secrets; info and dump write nothing (John Nash)
+ - #e4cbaf0bc wallet: assert the wallet lock where the key manager asks the wallet (John Nash)
+ - #c9ce6b6a0 test: the move and the creation when their transaction cannot begin or commit (John Nash)
+ - #8cdaa8805 wallet: rewrite the file once when a mnemonic wallet is encrypted (John Nash)
+ - #5dc1d6a34 test: no secret of one wallet in the files of another (John Nash)
+ - #c11f35a31 test: a wallet whose seed cannot be read, and the wallets left alone (John Nash)
+ - #2cd38ab5a test: the wallet tool shows a wallet without writing to it, and salvage flags (John Nash)
+ - #e3d070f7b test: start the earlier version for real in the unreadable-seed test (John Nash)
+ - #f3984a021 test: the storage tests on this line (John Nash)
+ - #8d88c87ae test: run the wallet tool of the build under test (John Nash)
+ - #042a7c720 test: a key record salvage skips is not a failure if no key is missing (John Nash)
+ - #e5548f6f9 wallet: let go of a wallet whose creation failed (John Nash)
+ - #0ca00a358 qt: tell the owner where the seed of a wallet is kept, and before a long unlock (John Nash)
+ - #f9b8aaa96 wallet: write a rewritten Berkeley DB file through a cache of its own (John Nash)
+ - #584bbb598 wallet: stop when Berkeley DB does not take the functions it allocates with (John Nash)
+ - #7477ad2f9 wallet: a rewrite replaces a file left in its way, and fails on a key it already wrote (John Nash)
+ - #dbad54394 test: name the file before opening it in the tests that search wallet files (John Nash)
+ - #74e0033e1 wallet: say what is known of an earlier seed's keys, and from the move on (John Nash)
+ - #ce74918eb doc: say in the release notes what the runs show (John Nash)
+ - #290ce14d8 wallet: rewrite every Berkeley DB wallet once, at its first load (John Nash)
+ - #92e63769e wallet: rewrite the file after a change of passphrase (John Nash)
+ - #fe0ff6d03 wallet: the name of a wallet on a line of its own in its load notices (John Nash)
+ - #aafa4d94b wallet: say why a wallet file is rewritten (John Nash)
+ - #46f309c0f wallet: tell the owner of a wallet an earlier version reseeded what it means and what to do (John Nash)
+ - #c69f15129 qt: show the notices about a wallet's seed once, in one box (John Nash)
+ - #ae7582948 doc: say in the release notes what a wallet's notices say, and where (John Nash)
+ - #044ea1b61 wallet: say at load what to do about keys of two kinds of path (John Nash)
+ - #3043cec5a qt: keep the notice about keys the seed does not restore in view, with its actions (John Nash)
+ - #96fd50b99 test: expect the first-load rewrite notice for release wallets in wallet_mixed_key_paths (John Nash)
+ - #73a699ebe qt: fill the label of the payment that moves the funds to a new wallet (John Nash)
+ - #d11671e35 qt: say that coins not mature yet stay behind when funds are moved (John Nash)
+ - #2e9aebe88 wallet: scan a restored wallet after its seed is set up (John Nash)
+ - #8e4d837d4 doc: release note for the scan of a wallet restored with a passphrase (John Nash)
+ - #873c21b06 wallet: createwallet arguments for mnemonic wallets, getwalletinfo hd_type (John Nash)
+ - #f3478ff03 doc: release note for the createwallet arguments of mnemonic wallets (John Nash)
+ - #8512f676a util: vendor utf8proc v2.9.0 as a src/ subtree (John Nash)
+ - #06a98c646 build: wire utf8proc into the autotools build (John Nash)
+ - #3924ca81c bip39: normalize mnemonic and passphrase to NFKD (John Nash)
+ - #9e192c24c bip39: NFKD test coverage and canonical Japanese generation (John Nash)
+ - #09bf83ef0 bip39: normalize the whole salt string per BIP39 (John Nash)
+ - #11bad083c lint: treat the utf8proc subtree as vendored, spaces in the bip39 test (John Nash)
+ - #6946b6e3d doc: release note for BIP39 NFKD normalisation on 4.22.9 (John Nash)
+ - #b504de547 wallet: count only account 0 when a chain is rebuilt from key paths (John Nash)
+ - #704ae9a9b wallet: derive a key of any HD account (John Nash)
+ - #7e5a1dd72 wallet: accept a key path with an account, add the account records and FEATURE_HD_ACCOUNTS (John Nash)
+ - #c9e71b9e3 wallet: keep a look-ahead of HD accounts and mark the wallet (John Nash)
+ - #f06314796 wallet: do not mix HD accounts in a transaction (John Nash)
+ - #d2bdfae74 wallet: keep the seed of a wallet that holds HD accounts (John Nash)
+ - #70e35b8ab rpc: add newhdaccount, listhdaccounts, sethdaccount, and hd_account on address, balance and send commands (John Nash)
+ - #99f9607e1 qt: show what the wallet can spend when it holds HD accounts (John Nash)
+ - #c6dba87d6 wallet: find HD accounts when restoring (John Nash)
+ - #c713e4863 wallet: add rescanhdaccounts and sethdseed hd_accounts, repair accounts an earlier salvage hid (John Nash)
+ - #1996399fb test: --otherline, to run a node of the other release line's build (John Nash)
+ - #a486368dd test: move wallets with HD accounts between the develop and 4.22.9 builds (John Nash)
+ - #3d75af40c doc: release note for HD accounts (John Nash)
+ - #bc7f52d45 test: run wallet_hd_secrets_migration.py on the line without fixtures (John Nash)
+ - #1c613acc7 wallet: give the GUI what it needs to show and manage HD accounts (John Nash)
+ - #b934f769a qt: add an Accounts page for HD accounts (John Nash)
+ - #2e53bc48e qt: choose the HD account in the send and receive pages (John Nash)
+ - #a99de65f1 qt: show and filter the HD account of transactions (John Nash)
+ - #adbbe84a8 qt: move funds an HD account at a time (John Nash)
+ - #7c69c9e6c qt: report what a restore from a phrase found (John Nash)
+ - #ca0dcecda doc: release note for the HD accounts GUI (John Nash)
+ - #41d614b99 qt: follow HD account changes made outside the GUI (John Nash)
+ - #3833a3bf3 qt: create an HD account before the one before it is paid (John Nash)
+ - #028e2e5ef qt: keep the HD account columns narrow (John Nash)
+ - #c61092b14 wallet: keep the restore scan owed in memory for the GUI (John Nash)
+ - #d7d8f6536 test: Fix segfault in the psbt_wallet_tests/psbt_updater_test (Hennadii Stepanov)
+ - #20799b392 qt: say why there is no fee estimate, without promising it comes (John Nash)
+ - #2cf09c405 policy: discard fee_estimates.dat written with the old estimator parameters (John Nash)
+ - #1f7b935b2 policy: set the fee estimator buckets from the minimum relay fee (John Nash)
+ - #7f1ababa2 policy: scale the fee estimator's decay and sufficiency to 60-second blocks (John Nash)
+ - #2d4484d1e policy: let fee estimates reach a week of 60-second blocks (John Nash)
+ - #9123396e7 qt: draw the toolbar logo at the screen's pixel ratio (John Nash)
+ - #cf9fb1e57 qt: render the icons and the wordmark from the ReddCoin SVG sources (John Nash)
+ - #8ae9e243c qt: show ReddCoin on the toolbar in the brand colours (John Nash)
+ - #59ebcf9c3 contrib: note why render-icons.py's browser call is safe (John Nash)
+ - #5390e9a90 validation: a proof-of-stake coinbase pays nothing (John Nash)
+ - #ba5211154 consensus: keep two mainnet blocks valid under the PoS coinbase rule (John Nash)
+ - #f3aa14d9d pow: make the difficulty retarget fast without changing its results (John Nash)
+ - #14af2be79 validation: check block nBits against the retarget rule (John Nash)
+ - #e991d9a97 validation: leave the chain of a listed invalid block at startup (John Nash)
 
 Credits
 =======
 
 Thanks to everyone who directly contributed to this release:
 
+- fanquake
+- Hennadii Stepanov
 - John Nash
 
 As well as to everyone that helped with translations on
