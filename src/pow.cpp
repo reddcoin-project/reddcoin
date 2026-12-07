@@ -15,9 +15,43 @@
 
 #include <math.h>
 
+#include <array>
+
+namespace {
+// The event horizon only depends on how many blocks have been read, so it is
+// worked out once, with the same expression KimotoGravityWell used per block,
+// for every count up to the longest look-back (7 days of 1-minute blocks).
+constexpr uint64_t KGW_TABLE_MAX = 7 * 24 * 60;
+
+double EventHorizonDeviationFor(uint64_t PastBlocksMass)
+{
+    return 1 + (0.7084 * pow((double(PastBlocksMass) / double(144)), -1.228));
+}
+
+struct EventHorizonTable {
+    std::array<double, KGW_TABLE_MAX + 1> fast;
+    std::array<double, KGW_TABLE_MAX + 1> slow;
+    EventHorizonTable()
+    {
+        fast[0] = slow[0] = 0;
+        for (uint64_t mass = 1; mass <= KGW_TABLE_MAX; mass++) {
+            fast[mass] = EventHorizonDeviationFor(mass);
+            slow[mass] = 1 / fast[mass];
+        }
+    }
+};
+
+const EventHorizonTable& GetEventHorizonTable()
+{
+    static const EventHorizonTable table;
+    return table;
+}
+} // namespace
+
 unsigned int static KimotoGravityWell(const CBlockIndex* pindexLast, const CBlockHeader* pblock, uint64_t TargetBlocksSpacingSeconds, uint64_t PastBlocksMin, uint64_t PastBlocksMax)
 {
-    const Consensus::Params params = Params().GetConsensus();
+    const Consensus::Params& params = Params().GetConsensus();
+    const EventHorizonTable& horizon = GetEventHorizonTable();
 
     const CBlockIndex *BlockLastSolved = pindexLast;
     const CBlockIndex *BlockReading = pindexLast;
@@ -57,10 +91,15 @@ unsigned int static KimotoGravityWell(const CBlockIndex* pindexLast, const CBloc
         PastDifficultyAverage.SetCompact(BlockReading->nBits);
         if (i > 1) {
             // handle negative arith_uint256
-            if(PastDifficultyAverage >= PastDifficultyAveragePrev)
-                PastDifficultyAverage = ((PastDifficultyAverage - PastDifficultyAveragePrev) / i) + PastDifficultyAveragePrev;
-            else
-                PastDifficultyAverage = PastDifficultyAveragePrev - ((PastDifficultyAveragePrev - PastDifficultyAverage) / i);
+            // DivideBy(i) gives the same quotient as dividing by
+            // arith_uint256(i), without the bitwise long division.
+            if (PastDifficultyAverage >= PastDifficultyAveragePrev) {
+                arith_uint256 step = PastDifficultyAverage - PastDifficultyAveragePrev;
+                PastDifficultyAverage = step.DivideBy(i) + PastDifficultyAveragePrev;
+            } else {
+                arith_uint256 step = PastDifficultyAveragePrev - PastDifficultyAverage;
+                PastDifficultyAverage = PastDifficultyAveragePrev - step.DivideBy(i);
+            }
         }
         PastDifficultyAveragePrev = PastDifficultyAverage;
 
@@ -74,9 +113,14 @@ unsigned int static KimotoGravityWell(const CBlockIndex* pindexLast, const CBloc
         if (PastRateActualSeconds != 0 && PastRateTargetSeconds != 0)
             PastRateAdjustmentRatio = double(PastRateTargetSeconds) / double(PastRateActualSeconds);
 
-        EventHorizonDeviation = 1 + (0.7084 * pow((double(PastBlocksMass) / double(144)), -1.228));
-        EventHorizonDeviationFast = EventHorizonDeviation;
-        EventHorizonDeviationSlow = 1 / EventHorizonDeviation;
+        if (PastBlocksMass <= KGW_TABLE_MAX) {
+            EventHorizonDeviationFast = horizon.fast[PastBlocksMass];
+            EventHorizonDeviationSlow = horizon.slow[PastBlocksMass];
+        } else {
+            EventHorizonDeviation = EventHorizonDeviationFor(PastBlocksMass);
+            EventHorizonDeviationFast = EventHorizonDeviation;
+            EventHorizonDeviationSlow = 1 / EventHorizonDeviation;
+        }
 
         if (PastBlocksMass >= PastBlocksMin) {
             if ((PastRateAdjustmentRatio <= EventHorizonDeviationSlow) || (PastRateAdjustmentRatio >= EventHorizonDeviationFast)) {
