@@ -17,6 +17,7 @@
 #include <climits>
 #include <pthread.h>
 #include <unistd.h>
+#include <vector>
 #endif
 
 BOOST_FIXTURE_TEST_SUITE(pow_tests, BasicTestingSetup)
@@ -246,5 +247,39 @@ BOOST_AUTO_TEST_CASE(pow_hash_on_a_small_thread_stack)
     BOOST_CHECK(CheckProofOfWork(job.hash, job.header.nBits, chainParams->GetConsensus()));
 }
 #endif
+
+/* KimotoGravityWell results on synthetic mainnet chains, pinned to the values
+ * the original implementation gave. The retarget is consensus code: a faster
+ * implementation has to reproduce these exactly. */
+BOOST_AUTO_TEST_CASE(get_next_work_kgw_pinned)
+{
+    SelectParams(CBaseChainParams::MAIN);
+    const Consensus::Params& params = Params().GetConsensus();
+
+    struct Pin { int pattern; int index; unsigned int nBits; };
+    const std::vector<Pin> pins{
+        {0, 400, 0x1c013795}, {0, 3000, 0x1c013814}, {0, 10500, 0x1c013815}, {0, 11999, 0x1c01381b},
+        {1, 400, 0x1c018913}, {1, 3000, 0x1c018856}, {1, 10500, 0x1c018886}, {1, 11999, 0x1c018854},
+        {2, 400, 0x1c0f4e16}, {2, 3000, 0x1c0f5056}, {2, 10500, 0x1c0f57c0}, {2, 11999, 0x1c0f50f7},
+    };
+    for (int pattern = 0; pattern < 3; pattern++) {
+        // Blocks a little fast, a little slow, and far too slow.
+        std::vector<CBlockIndex> chain(12000);
+        int64_t time = 1790000000;
+        for (int i = 0; i < (int)chain.size(); i++) {
+            time += pattern == 0 ? 35 + (i * 7919) % 50 : pattern == 1 ? 60 + (i * 7919) % 31 : 300 + (i * 104729) % 900;
+            chain[i].nHeight = 6700000 + i;
+            chain[i].nTime = time;
+            chain[i].nBits = 0x1c013aca + (unsigned int)((i * 104729) % 0x2000) - 0x1000;
+            chain[i].pprev = i ? &chain[i - 1] : nullptr;
+        }
+        for (const Pin& pin : pins) {
+            if (pin.pattern != pattern) continue;
+            BOOST_CHECK_EQUAL(GetNextWorkRequired(&chain[pin.index], nullptr, params), pin.nBits);
+        }
+    }
+
+    SelectParams(CBaseChainParams::REGTEST);
+}
 
 BOOST_AUTO_TEST_SUITE_END()

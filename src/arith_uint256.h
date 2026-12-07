@@ -170,6 +170,9 @@ public:
     base_uint& operator*=(uint32_t b32);
     base_uint& operator*=(const base_uint& b);
     base_uint& operator/=(const base_uint& b);
+    /** Divide by a 32-bit value, rounding down. Gives the same result as
+     *  operator/= with that value, a word at a time instead of a bit at a time. */
+    base_uint& DivideBy(uint32_t d);
 
     base_uint& operator++()
     {
