@@ -3677,8 +3677,12 @@ static bool ContextualCheckBlockHeader(const CBlockHeader& block, BlockValidatio
     assert(pindexPrev != nullptr);
     const int nHeight = pindexPrev->nHeight + 1;
 
-    // Check proof of work
+    // Check proof of work. For a proof-of-stake block nBits is the stake
+    // target the kernel is checked against, so it must be the one the
+    // retarget rule gives: a block may not choose its own difficulty.
     const Consensus::Params& consensusParams = params.GetConsensus();
+    if (block.nBits != GetNextWorkRequired(pindexPrev, &block, consensusParams))
+        return state.Invalid(BlockValidationResult::BLOCK_INVALID_HEADER, "bad-diffbits", "incorrect difficulty bits");
 
     // Check against checkpoints
     if (fCheckpointsEnabled) {
