@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <iomanip>
 #include <limits>
+#include <random>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -360,6 +361,36 @@ BOOST_AUTO_TEST_CASE( divide )
     BOOST_CHECK(R2L / MaxL == ZeroL);
     BOOST_CHECK(MaxL / R2L == 1);
     BOOST_CHECK_THROW(R2L / ZeroL, uint_error);
+}
+
+// DivideBy is a faster way to divide by a 32-bit value. It must give exactly
+// what operator/ gives, since consensus code (the difficulty retarget) uses it.
+BOOST_AUTO_TEST_CASE( divide_by_uint32 )
+{
+    const std::vector<arith_uint256> numerators{ZeroL, OneL, HalfL, MaxL, R1L, R2L, ~R1L, R1L >> 100, R2L >> 200};
+    const std::vector<uint32_t> divisors{1, 2, 3, 7, 144, 360, 10079, 10080, 65535, 65536, 0x7fffffff, 0xffffffff};
+    for (const arith_uint256& n : numerators) {
+        for (uint32_t d : divisors) {
+            arith_uint256 quotient = n;
+            BOOST_CHECK(quotient.DivideBy(d) == n / arith_uint256(d));
+        }
+    }
+
+    std::mt19937_64 rng(42);
+    for (int i = 0; i < 2000; i++) {
+        arith_uint256 n;
+        for (int word = 0; word < 4; word++) {
+            n = (n << 64) | arith_uint256(rng());
+        }
+        n >>= rng() % 256;
+        const uint32_t d = (rng() % 4 == 0) ? (uint32_t)rng() : 1 + (uint32_t)(rng() % 20000);
+        if (d == 0) continue;
+        arith_uint256 quotient = n;
+        BOOST_CHECK(quotient.DivideBy(d) == n / arith_uint256(d));
+    }
+
+    arith_uint256 n = R1L;
+    BOOST_CHECK_THROW(n.DivideBy(0), uint_error);
 }
 
 
