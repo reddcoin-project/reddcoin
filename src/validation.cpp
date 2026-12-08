@@ -3277,6 +3277,25 @@ bool CChainState::InvalidateBlock(BlockValidationState& state, CBlockIndex* pind
     return true;
 }
 
+bool InvalidateListedBlocks(CChainState& chainstate, const std::set<uint256>& hashes)
+{
+    for (const uint256& hash : hashes) {
+        CBlockIndex* pindex = nullptr;
+        {
+            LOCK(cs_main);
+            pindex = chainstate.m_blockman.LookupBlockIndex(hash);
+            if (!pindex || (pindex->nStatus & BLOCK_FAILED_MASK)) continue;
+        }
+        LogPrintf("Invalidating block %s at height %d: it breaks the consensus rules\n", hash.ToString(), pindex->nHeight);
+        BlockValidationState state;
+        if (!chainstate.InvalidateBlock(state, pindex)) {
+            LogPrintf("Failed to invalidate block %s (%s)\n", hash.ToString(), state.ToString());
+            return false;
+        }
+    }
+    return true;
+}
+
 void CChainState::ResetBlockFailureFlags(CBlockIndex *pindex) {
     AssertLockHeld(cs_main);
 
@@ -3495,6 +3514,20 @@ bool CheckBlock(const CBlock& block, BlockValidationState& state, const Consensu
     if (block.IsProofOfStake() && !block.vtx[0]->vout[0].IsEmpty())
         return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-cb-notempty", "coinbase output not empty in PoS block");
 
+    // A proof-of-stake block is paid through its coinstake, whose reward
+    // ConnectBlock bounds. The coinbase pays nothing: every one of its
+    // outputs must carry zero value (the witness commitment is one such).
+    // Blocks that predate the rule are listed in the consensus parameters;
+    // the hash is only computed for a block that would otherwise fail.
+    if (block.IsProofOfStake()) {
+        for (const CTxOut& txout : block.vtx[0]->vout) {
+            if (txout.nValue != 0) {
+                if (consensusParams.PoSCoinbaseValueExceptions.count(block.GetHash())) break;
+                return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-cb-amount", "coinbase pays a value in PoS block");
+            }
+        }
+    }
+
     // Check coinstake timestamp
     if (block.IsProofOfStake() && !CheckCoinStakeTimestamp(block.GetBlockTime(), block.vtx[1]->nTime ? (int64_t)block.vtx[1]->nTime : block.GetBlockTime()))
         return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-cs-time", "coinstake timestamp violation");
@@ -3606,8 +3639,12 @@ static bool ContextualCheckBlockHeader(const CBlockHeader& block, BlockValidatio
     assert(pindexPrev != nullptr);
     const int nHeight = pindexPrev->nHeight + 1;
 
-    // Check proof of work
+    // Check proof of work. For a proof-of-stake block nBits is the stake
+    // target the kernel is checked against, so it must be the one the
+    // retarget rule gives: a block may not choose its own difficulty.
     const Consensus::Params& consensusParams = params.GetConsensus();
+    if (block.nBits != GetNextWorkRequired(pindexPrev, &block, consensusParams))
+        return state.Invalid(BlockValidationResult::BLOCK_INVALID_HEADER, "bad-diffbits", "incorrect difficulty bits");
 
     // Check against checkpoints
     if (fCheckpointsEnabled) {

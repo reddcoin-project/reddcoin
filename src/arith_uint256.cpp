@@ -119,6 +119,20 @@ base_uint<BITS>& base_uint<BITS>::operator/=(const base_uint& b)
 }
 
 template <unsigned int BITS>
+base_uint<BITS>& base_uint<BITS>::DivideBy(uint32_t d)
+{
+    if (d == 0)
+        throw uint_error("Division by zero");
+    uint64_t rem = 0;
+    for (int i = WIDTH - 1; i >= 0; i--) {
+        const uint64_t cur = (rem << 32) | pn[i];
+        pn[i] = (uint32_t)(cur / d);
+        rem = cur % d;
+    }
+    return *this;
+}
+
+template <unsigned int BITS>
 int base_uint<BITS>::CompareTo(const base_uint<BITS>& b) const
 {
     for (int i = WIDTH - 1; i >= 0; i--) {
@@ -202,6 +216,7 @@ template base_uint<256>& base_uint<256>::operator>>=(unsigned int);
 template base_uint<256>& base_uint<256>::operator*=(uint32_t b32);
 template base_uint<256>& base_uint<256>::operator*=(const base_uint<256>& b);
 template base_uint<256>& base_uint<256>::operator/=(const base_uint<256>& b);
+template base_uint<256>& base_uint<256>::DivideBy(uint32_t d);
 template int base_uint<256>::CompareTo(const base_uint<256>&) const;
 template bool base_uint<256>::EqualTo(uint64_t) const;
 template double base_uint<256>::getdouble() const;
@@ -218,6 +233,7 @@ template base_uint<512>& base_uint<512>::operator>>=(unsigned int);
 template base_uint<512>& base_uint<512>::operator*=(uint32_t b32);
 template base_uint<512>& base_uint<512>::operator*=(const base_uint<512>& b);
 template base_uint<512>& base_uint<512>::operator/=(const base_uint<512>& b);
+template base_uint<512>& base_uint<512>::DivideBy(uint32_t d);
 template int base_uint<512>::CompareTo(const base_uint<512>&) const;
 template bool base_uint<512>::EqualTo(uint64_t) const;
 template double base_uint<512>::getdouble() const;

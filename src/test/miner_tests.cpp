@@ -7,8 +7,10 @@
 #include <consensus/consensus.h>
 #include <consensus/merkle.h>
 #include <consensus/tx_verify.h>
+#include <consensus/validation.h>
 #include <miner.h>
 #include <policy/policy.h>
+#include <pos/signer.h>
 #include <pow.h>
 #include <script/standard.h>
 #include <txmempool.h>
@@ -17,6 +19,9 @@
 #include <util/system.h>
 #include <util/time.h>
 #include <validation.h>
+#ifdef ENABLE_WALLET
+#include <wallet/wallet.h>
+#endif
 
 #include <test/util/setup_common.h>
 
@@ -558,5 +563,107 @@ BOOST_AUTO_TEST_CASE(CreateNewBlock_validity)
 
     fCheckpointsEnabled = true;
 }
+
+#ifdef ENABLE_WALLET
+// A proof-of-stake block is paid through its coinstake. Its coinbase must pay
+// nothing: an extra coinbase output with a value would otherwise be minted
+// outside the stake reward bound that ConnectBlock enforces on the coinstake.
+BOOST_FIXTURE_TEST_CASE(PoS_coinbase_must_not_pay, TestChain100Setup)
+{
+    const CChainParams& chainparams = Params();
+    SetMockTime(GetTime() + 60);
+
+    // A block staked, signed and connected through the real path.
+    const CScript scriptPubKey = CScript() << ToByteVector(coinbaseKey.GetPubKey()) << OP_CHECKSIG;
+    const CBlock honest{CreateAndProcessPoSBlock(/*txns=*/{}, scriptPubKey, m_wallet)};
+    BOOST_REQUIRE(honest.IsProofOfStake());
+    const uint256 tip{honest.GetHash()};
+
+    // The same block with one more coinbase output of `value`, re-signed by
+    // the staker: a sibling of `honest` that differs only in its coinbase.
+    const auto with_coinbase_output = [&](CAmount value) {
+        CBlock block{honest};
+        block.fChecked = false;
+        CMutableTransaction coinbase{*block.vtx[0]};
+        coinbase.vout.emplace_back(value, scriptPubKey);
+        block.vtx[0] = MakeTransactionRef(std::move(coinbase));
+        block.hashMerkleRoot = BlockMerkleRoot(block);
+        {
+            LOCK(m_wallet->cs_wallet);
+            BOOST_REQUIRE(SignBlock(block, *m_wallet));
+        }
+        BOOST_REQUIRE(CheckBlockSignature(block));
+        return block;
+    };
+    const auto check = [&](const CBlock& block) {
+        CBlock copy{block};
+        copy.fChecked = false;
+        BlockValidationState state;
+        CheckBlock(copy, state, chainparams.GetConsensus(), /*fCheckPOW=*/true, /*fCheckMerkleRoot=*/true);
+        return state;
+    };
+
+    // The block the staker built passes, and so does a zero-value extra output.
+    BOOST_CHECK(check(honest).IsValid());
+    BOOST_CHECK(check(with_coinbase_output(0)).IsValid());
+
+    // Any value in the coinbase is rejected, however small or large, and the
+    // block is refused when submitted.
+    for (const CAmount value : {CAmount{1}, MAX_MONEY}) {
+        const CBlock bad{with_coinbase_output(value)};
+        const BlockValidationState state{check(bad)};
+        BOOST_CHECK(state.IsInvalid());
+        BOOST_CHECK_EQUAL(state.GetRejectReason(), "bad-cb-amount");
+        BOOST_CHECK(!m_node.chainman->ProcessNewBlock(chainparams, std::make_shared<const CBlock>(bad), /*force_processing=*/true, /*new_block=*/nullptr));
+        BOOST_CHECK(WITH_LOCK(::cs_main, return m_node.chainman->ActiveChain().Tip()->GetBlockHash()) == tip);
+    }
+
+    SetMockTime(0);
+}
+
+// A block may not choose its own difficulty: nBits must be the value the
+// retarget rule gives for its parent. For a proof-of-stake block nBits is the
+// target the stake kernel is checked against, so a staker that could pick it
+// could make its own blocks easier to find.
+BOOST_FIXTURE_TEST_CASE(PoS_block_nbits_must_follow_retarget, TestChain100Setup)
+{
+    const CChainParams& chainparams = Params();
+    SetMockTime(GetTime() + 60);
+
+    const CScript scriptPubKey = CScript() << ToByteVector(coinbaseKey.GetPubKey()) << OP_CHECKSIG;
+    const CBlock honest{CreateAndProcessPoSBlock(/*txns=*/{}, scriptPubKey, m_wallet)};
+    BOOST_REQUIRE(honest.IsProofOfStake());
+    const uint256 tip{honest.GetHash()};
+    {
+        LOCK(cs_main);
+        const CBlockIndex* prev{m_node.chainman->m_blockman.LookupBlockIndex(honest.hashPrevBlock)};
+        BOOST_REQUIRE(prev);
+        BOOST_CHECK_EQUAL(honest.nBits, GetNextWorkRequired(prev, &honest, chainparams.GetConsensus()));
+    }
+
+    // The same block claiming another target, re-signed by the staker.
+    CBlock bad{honest};
+    bad.fChecked = false;
+    bad.nBits = 0x1f00ffff;
+    BOOST_REQUIRE(bad.nBits != honest.nBits);
+    {
+        LOCK(m_wallet->cs_wallet);
+        BOOST_REQUIRE(SignBlock(bad, *m_wallet));
+    }
+    BOOST_REQUIRE(CheckBlockSignature(bad));
+
+    BlockValidationState state;
+    BOOST_CHECK(!m_node.chainman->ProcessNewBlockHeaders({bad.GetBlockHeader()}, state, chainparams));
+    BOOST_CHECK_EQUAL(state.GetRejectReason(), "bad-diffbits");
+    BOOST_CHECK(!m_node.chainman->ProcessNewBlock(chainparams, std::make_shared<const CBlock>(bad), /*force_processing=*/true, /*new_block=*/nullptr));
+    BOOST_CHECK(WITH_LOCK(::cs_main, return m_node.chainman->ActiveChain().Tip()->GetBlockHash()) == tip);
+
+    // The header with the right target is accepted.
+    BlockValidationState honest_state;
+    BOOST_CHECK(m_node.chainman->ProcessNewBlockHeaders({honest.GetBlockHeader()}, honest_state, chainparams));
+
+    SetMockTime(0);
+}
+#endif // ENABLE_WALLET
 
 BOOST_AUTO_TEST_SUITE_END()

@@ -1092,4 +1092,10 @@ double GetInflationAdjustment(CChainState* active_chainstate, const Consensus::P
 double GetInflation(CChainState* active_chainstate, const Consensus::Params& consensusParams, const CBlockIndex* pindex = nullptr);
 bool VerifyHashTarget(CChainState* active_chainstate, CBlockIndex* pindexPrev, const CBlock& block, uint256& hashProof);
 
+/** Mark each listed block that this node holds as invalid, together with
+ *  every block built on it, leaving its chain if it is on the active one.
+ *  Blocks the node has not seen are left to be rejected when they arrive.
+ *  Returns false if a block could not be invalidated. */
+bool InvalidateListedBlocks(CChainState& chainstate, const std::set<uint256>& hashes) LOCKS_EXCLUDED(cs_main);
+
 #endif // BITCOIN_VALIDATION_H

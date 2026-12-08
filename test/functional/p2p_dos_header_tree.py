@@ -69,7 +69,7 @@ class RejectLowDifficultyHeadersTest(BitcoinTestFramework):
         peer_no_checkpoint.send_and_ping(msg_headers(self.headers_fork))
         assert {
             "height": 2,
-            "hash": "1d54e4c528f5e044bd2ad34ff6c3c9fb0da22e9db4e7aa26f5244649acc0bd0d",
+            "hash": "fb4ccffce671914de07f4f091e4acbd7ed9cbd8dd23aea32eca3a836fc12a5d1",
             "branchlen": 2,
             "status": "headers-only",
         } in self.nodes[0].getchaintips()
@@ -79,7 +79,7 @@ class RejectLowDifficultyHeadersTest(BitcoinTestFramework):
         peer_before_checkpoint.send_and_ping(msg_headers(self.headers_fork))
         assert {
             "height": 2,
-            "hash": "1d54e4c528f5e044bd2ad34ff6c3c9fb0da22e9db4e7aa26f5244649acc0bd0d",
+            "hash": "fb4ccffce671914de07f4f091e4acbd7ed9cbd8dd23aea32eca3a836fc12a5d1",
             "branchlen": 2,
             "status": "headers-only",
         } in self.nodes[1].getchaintips()
