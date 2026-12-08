@@ -620,6 +620,50 @@ BOOST_FIXTURE_TEST_CASE(PoS_coinbase_must_not_pay, TestChain100Setup)
 
     SetMockTime(0);
 }
+
+// A block may not choose its own difficulty: nBits must be the value the
+// retarget rule gives for its parent. For a proof-of-stake block nBits is the
+// target the stake kernel is checked against, so a staker that could pick it
+// could make its own blocks easier to find.
+BOOST_FIXTURE_TEST_CASE(PoS_block_nbits_must_follow_retarget, TestChain100Setup)
+{
+    const CChainParams& chainparams = Params();
+    SetMockTime(GetTime() + 60);
+
+    const CScript scriptPubKey = CScript() << ToByteVector(coinbaseKey.GetPubKey()) << OP_CHECKSIG;
+    const CBlock honest{CreateAndProcessPoSBlock(/*txns=*/{}, scriptPubKey, m_wallet)};
+    BOOST_REQUIRE(honest.IsProofOfStake());
+    const uint256 tip{honest.GetHash()};
+    {
+        LOCK(cs_main);
+        const CBlockIndex* prev{m_node.chainman->m_blockman.LookupBlockIndex(honest.hashPrevBlock)};
+        BOOST_REQUIRE(prev);
+        BOOST_CHECK_EQUAL(honest.nBits, GetNextWorkRequired(prev, &honest, chainparams.GetConsensus()));
+    }
+
+    // The same block claiming another target, re-signed by the staker.
+    CBlock bad{honest};
+    bad.fChecked = false;
+    bad.nBits = 0x1f00ffff;
+    BOOST_REQUIRE(bad.nBits != honest.nBits);
+    {
+        LOCK(m_wallet->cs_wallet);
+        BOOST_REQUIRE(SignBlock(bad, *m_wallet));
+    }
+    BOOST_REQUIRE(CheckBlockSignature(bad));
+
+    BlockValidationState state;
+    BOOST_CHECK(!m_node.chainman->ProcessNewBlockHeaders({bad.GetBlockHeader()}, state, chainparams));
+    BOOST_CHECK_EQUAL(state.GetRejectReason(), "bad-diffbits");
+    BOOST_CHECK(!m_node.chainman->ProcessNewBlock(chainparams, std::make_shared<const CBlock>(bad), /*force_processing=*/true, /*new_block=*/nullptr));
+    BOOST_CHECK(WITH_LOCK(::cs_main, return m_node.chainman->ActiveChain().Tip()->GetBlockHash()) == tip);
+
+    // The header with the right target is accepted.
+    BlockValidationState honest_state;
+    BOOST_CHECK(m_node.chainman->ProcessNewBlockHeaders({honest.GetBlockHeader()}, honest_state, chainparams));
+
+    SetMockTime(0);
+}
 #endif // ENABLE_WALLET
 
 BOOST_AUTO_TEST_SUITE_END()

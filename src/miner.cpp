@@ -291,6 +291,10 @@ std::unique_ptr<CBlockTemplate> BlockAssembler::CreateNewBlock(const CScript& sc
         pblock->nTime      = pblock->vtx[1]->nTime; //same as coinstake timestamp
     else
         UpdateTime(pblock, Params().GetConsensus(), pindexPrev);
+    // The target the retarget rule gives for this parent, which consensus
+    // requires (bad-diffbits). It depends only on the parent, so for a
+    // proof-of-stake block it is the target the kernel was searched with.
+    pblock->nBits          = GetNextWorkRequired(pindexPrev, pblock, chainparams.GetConsensus());
     pblock->nNonce         = 0;
     pblocktemplate->vTxSigOpsCost[0] = WITNESS_SCALE_FACTOR * GetLegacySigOpCount(*pblock->vtx[0]);
 
