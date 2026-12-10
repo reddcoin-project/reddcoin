@@ -21,6 +21,19 @@ from test_framework.wallet_util import test_address
 NOT_A_NUMBER_OR_STRING = "Amount is not a number or string"
 OUT_OF_RANGE = "Amount out of range"
 
+# Every wallet in this test pays a fixed fee rate, the minimum, on a send that
+# does not name one.
+#
+# Without this the wallet asks the fee estimator, and the estimator learns from
+# this test's own transactions, several of which pay 1000 times the minimum or
+# more on purpose. A node records a transaction only if it saw it before the
+# block that confirms it, and three of them are mined without waiting for
+# relay. So whether a node has an estimate, and how high it is, would differ
+# from run to run. With a high one, a plain send pays up to 0.229 RDD instead
+# of 0.000229: sendrawtransaction's default maxfeerate rejects that, and it
+# does not fit in the 0.01 RDD the long-chain check leaves under the balance.
+WALLET_FEE_RATE_ARG = "-paytxfee=0.001"  # in RDD/kvB: 100 sat/vB, the minimum relay fee
+
 
 class WalletTest(BitcoinTestFramework):
     def set_test_params(self):
@@ -28,6 +41,7 @@ class WalletTest(BitcoinTestFramework):
         self.extra_args = [[
             "-acceptnonstdtxn=1",
             "-whitelist=127.0.0.1",  # Prevent mocktime P2P disconnections
+            WALLET_FEE_RATE_ARG,
         ]] * self.num_nodes
         self.setup_clean_chain = True
         self.supports_cli = False
@@ -208,7 +222,7 @@ class WalletTest(BitcoinTestFramework):
         assert_raises_rpc_error(-8, "Invalid parameter, expected unspent output", self.nodes[0].lockunspent, False, [spent_0])
 
         # Send 10 RDD normal
-        # ReddCoin minimum relay fee is 0.001 RDD/byte = 1 RDD/kB
+        # At 0.001 RDD/byte = 1 RDD/kB, which is 1000 times the minimum relay fee
         address = self.nodes[0].getnewaddress("test")
         fee_per_byte = Decimal('1') / 1000  # 0.001 RDD/byte = 1 RDD/kB
         self.nodes[2].settxfee(fee_per_byte * 1000)
@@ -618,9 +632,9 @@ class WalletTest(BitcoinTestFramework):
             self.stop_nodes()
             # set lower ancestor limit for later
             # Include -txindex=1 which is required for PoS stake modifier verification during reindex
-            self.start_node(0, [m, "-limitancestorcount=" + str(chainlimit), "-txindex=1"])
-            self.start_node(1, [m, "-limitancestorcount=" + str(chainlimit), "-txindex=1"])
-            self.start_node(2, [m, "-limitancestorcount=" + str(chainlimit), "-txindex=1"])
+            self.start_node(0, [m, "-limitancestorcount=" + str(chainlimit), "-txindex=1", WALLET_FEE_RATE_ARG])
+            self.start_node(1, [m, "-limitancestorcount=" + str(chainlimit), "-txindex=1", WALLET_FEE_RATE_ARG])
+            self.start_node(2, [m, "-limitancestorcount=" + str(chainlimit), "-txindex=1", WALLET_FEE_RATE_ARG])
             # Reconnect nodes after restart
             self.connect_nodes(0, 1)
             self.connect_nodes(1, 2)
@@ -698,7 +712,7 @@ class WalletTest(BitcoinTestFramework):
         # Try with walletrejectlongchains
         # Double chain limit but require combining inputs, so we pass SelectCoinsMinConf
         self.stop_node(0)
-        extra_args = ["-walletrejectlongchains", "-limitancestorcount=" + str(2 * chainlimit)]
+        extra_args = ["-walletrejectlongchains", "-limitancestorcount=" + str(2 * chainlimit), WALLET_FEE_RATE_ARG]
         self.start_node(0, extra_args=extra_args)
         # Reconnect node 0 after restart
         self.connect_nodes(0, 1)
@@ -779,10 +793,10 @@ class WalletTest(BitcoinTestFramework):
         self.log.info("Test send* RPCs with verbose=True")
         address = self.nodes[0].getnewaddress("test")
         txid_feeReason_one = self.nodes[2].sendtoaddress(address=address, amount=5, verbose=True)
-        # ReddCoin's higher minimum fee (100 sat/vB) means "Minimum Required Fee" is used instead of "Fallback fee"
-        assert_equal(txid_feeReason_one["fee_reason"], "Minimum Required Fee")
+        # The nodes run with -paytxfee (see WALLET_FEE_RATE_ARG), so that is the reason, not "Fallback fee"
+        assert_equal(txid_feeReason_one["fee_reason"], "PayTxFee set")
         txid_feeReason_two = self.nodes[2].sendmany(dummy='', amounts={address: 5}, verbose=True)
-        assert_equal(txid_feeReason_two["fee_reason"], "Minimum Required Fee")
+        assert_equal(txid_feeReason_two["fee_reason"], "PayTxFee set")
         self.log.info("Test send* RPCs with verbose=False")
         txid_feeReason_three = self.nodes[2].sendtoaddress(address=address, amount=5, verbose=False)
         assert_equal(self.nodes[2].gettransaction(txid_feeReason_three)['txid'], txid_feeReason_three)
