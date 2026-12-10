@@ -8,6 +8,11 @@ This guide describes how to build bitcoind, command-line utilities, and GUI on m
 (M1 and later) Mac read [Apple Silicon (arm64)](#apple-silicon-arm64) first: most
 steps still apply, but there are a few differences.
 
+**Note:** Homebrew stopped supporting Intel Macs in September 2026 and no longer
+provides prebuilt packages for them. On an Intel Mac, `brew install` builds each
+package from source, so expect the dependencies in this guide to take well over
+an hour to install.
+
 ## Dependencies
 
 The following dependencies are **required**:
@@ -25,7 +30,7 @@ The following dependencies are **optional**:
 
 Library                                                         | Purpose          | Description
 --------------------------------------------------------------- |------------------|----------------------
-[berkeley-db@4](https://formulae.brew.sh/formula/berkeley-db@4) | Berkeley DB      | Wallet storage (only needed when wallet enabled)
+Berkeley DB 4.8 ([not in Homebrew](#legacy-wallet-support))     | Berkeley DB      | Wallet storage (only needed when wallet enabled)
 [qt@5](https://formulae.brew.sh/formula/qt@5)                   | GUI              | GUI toolkit (only needed when GUI enabled)
 [qrencode](https://formulae.brew.sh/formula/qrencode)           | QR codes in GUI  | Generating QR codes (only needed when GUI enabled)
 [zeromq](https://formulae.brew.sh/formula/zeromq)               | ZMQ notification | Allows generating ZMQ notifications (requires ZMQ version >= 4.0.0)
@@ -103,18 +108,26 @@ git clone https://github.com/bitcoin/bitcoin.git
 #### Wallet Dependencies
 
 It is not necessary to build wallet functionality to run `bitcoind` or  `bitcoin-qt`.
-To enable legacy wallets, you must install `berkeley-db@4`.
+To enable legacy wallets, you must build Berkeley DB 4.8.
 To enable [descriptor wallets](https://github.com/bitcoin/bitcoin/blob/master/doc/descriptors.md), `sqlite` is required.
-Skip `berkeley-db@4` if you intend to *exclusively* use descriptor wallets.
+Skip Berkeley DB if you intend to *exclusively* use descriptor wallets.
 
 ###### Legacy Wallet Support
 
-`berkeley-db@4` is required to enable support for legacy wallets.
+Berkeley DB 4.8 is required to enable support for legacy wallets.
 Skip if you don't intend to use legacy wallets.
 
+Homebrew no longer has Berkeley DB 4.8: it disabled its `berkeley-db@4` formula
+in August 2025 and removed it in August 2026. Build it with the script in this
+repository instead, from the root of the source directory:
+
 ``` bash
-brew install berkeley-db@4
+./contrib/install_db4.sh "$(pwd)" CFLAGS="-Wno-error=implicit-function-declaration"
 ```
+
+Current Apple clang stops on implicit function declarations in the Berkeley DB
+sources, which the `CFLAGS` argument allows. The script installs into `db4/` and
+prints the `BDB_LIBS` and `BDB_CFLAGS` values to pass to `configure`.
 
 ###### Descriptor Wallet Support
 
@@ -233,14 +246,17 @@ There are many ways to configure Bitcoin Core, here are a few common examples:
 
 ##### Wallet (BDB + SQlite) Support, No GUI:
 
-If `berkeley-db@4` is installed, then legacy wallet support will be built.
-If `berkeley-db@4` is not installed, then this will throw an error.
+This builds legacy wallet support against the Berkeley DB 4.8 that
+`contrib/install_db4.sh` installed into `db4/` (see
+[Legacy Wallet Support](#legacy-wallet-support)).
+If Berkeley DB 4.8 is not found, then this will throw an error.
 If `sqlite` is installed, then descriptor wallet support will also be built.
 Additionally, this explicitly disables the GUI.
 
 ``` bash
 ./autogen.sh
-./configure --with-gui=no
+export BDB_PREFIX="$(pwd)/db4"
+./configure --with-gui=no BDB_LIBS="-L${BDB_PREFIX}/lib -ldb_cxx-4.8" BDB_CFLAGS="-I${BDB_PREFIX}/include"
 ```
 
 ##### Wallet (only SQlite) and GUI Support:
@@ -307,9 +323,10 @@ The points below were checked against the build system. Items marked
 
 Homebrew installs to `/opt/homebrew` on Apple Silicon instead of `/usr/local`.
 `configure` asks `brew --prefix` where the keg-only packages it knows about live
-(it queries `berkeley-db4`, `qt5` and `openssl`, Homebrew's names for
-`berkeley-db@4`, `qt@5` and `openssl@3`), and the Boost check also searches
-`/opt/homebrew`. Other libraries are found through `pkg-config`.
+(it queries `qt5` and `openssl`, Homebrew's names for `qt@5` and `openssl@3`;
+it also queries `berkeley-db4`, which Homebrew no longer has), and the Boost
+check also searches `/opt/homebrew`. Other libraries are found through
+`pkg-config`.
 Make sure the arm64 Homebrew is first in your `PATH`; a second, Rosetta copy in
 `/usr/local` will hand x86_64 libraries to an arm64 link and fail.
 
@@ -353,11 +370,11 @@ Follow the Homebrew steps earlier in this guide, with these differences:
   option 1 (depends pins Boost 1.71), or install an older Boost and point
   `configure` at it with `--with-boost=<prefix>`. The develop branch no longer
   needs `boost_system`.
-- **Berkeley DB 4.8**: `brew install berkeley-db@4` installs a prebuilt arm64
-  bottle and `configure` finds it. If you build BDB yourself with
-  `contrib/install_db4.sh` instead, current Apple clang stops on implicit
-  function declarations in the BDB sources. Extra arguments are passed through
-  to BDB's `configure`, so pass the same flag depends uses:
+- **Berkeley DB 4.8**: Homebrew no longer has it (see
+  [Legacy Wallet Support](#legacy-wallet-support)), so build it with
+  `contrib/install_db4.sh`. Current Apple clang stops on implicit function
+  declarations in the BDB sources. Extra arguments are passed through to BDB's
+  `configure`, so pass the same flag depends uses:
 
   ``` bash
   ./contrib/install_db4.sh "$(pwd)" CFLAGS="-Wno-error=implicit-function-declaration"
