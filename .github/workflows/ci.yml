@@ -213,58 +213,18 @@ jobs:
           sources: ${{ matrix.sources || 'false' }}
           releases: ${{ matrix.releases || 'false' }}
 
-  # macOS 11 native [gui] (Cirrus osx_instance). Free on public repos. Runs
-  # natively (DANGER_RUN_CI_ON_HOST=1); HOST is x86_64-apple-darwin, so it
-  # needs an Intel image. macos-13 was the last Intel default image and GitHub
-  # has retired it, so a job asking for it is never assigned a runner; the
-  # Intel images that remain carry an explicit -intel suffix.
-  macos-native:
-    name: 'macOS 11 native, gui'
-    if: github.event_name != 'schedule'
-    runs-on: macos-15-intel
-    timeout-minutes: 120
-    env:
-      FILE_ENV: './ci/test/00_setup_env_mac_host.sh'
-      DANGER_RUN_CI_ON_HOST: '1'
-      CI_USE_APT_INSTALL: 'no'
-      PACKAGE_MANAGER_INSTALL: 'echo'
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          fetch-depth: 0
-      - name: Install build dependencies via Homebrew
-        # berkeley-db@4 is the versioned formula name; the old bare berkeley-db4
-        # no longer resolves on current Homebrew. openssl@3 is for building the
-        # scrypt Python module when its Python has no wheel (ci/test/04_install.sh).
-        run: >
-          brew install boost libevent berkeley-db@4 qt@5 miniupnpc libnatpmp
-          ccache zeromq qrencode sqlite libtool automake pkg-config gnu-getopt
-          openssl@3
-      - name: Configure environment
-        uses: ./.github/actions/configure-environment
-      - name: Restore caches
-        uses: ./.github/actions/restore-caches
-      - name: CI script
-        run: ./ci/test_run_all.sh
-      # See the matching step in ci-matrix: make check hides each suite's output
-      # in a log file, so a hang leaves nothing on the console to read.
-      - name: Upload unit test logs
-        if: failure() || cancelled()
-        uses: actions/upload-artifact@v6
-        with:
-          name: unit-test-logs-macos-native
-          path: ci/scratch/build/*/src/**/*.cpp.log
-          if-no-files-found: ignore
-          retention-days: 14
-      - name: Save caches
-        if: always()
-        uses: ./.github/actions/save-caches
-
-  # macOS native on Apple Silicon. The same build and tests as macos-native,
-  # on an arm64 image, so every PR is built and tested natively on arm64
-  # against Apple's own libm. Pinned to macos-15 rather than macos-latest, so
-  # the image does not change under the job the way the macos-13 retirement
-  # did. See RED-166.
+  # macOS native on Apple Silicon [gui]. Free on public repos. Runs natively
+  # (DANGER_RUN_CI_ON_HOST=1) against Homebrew, so every PR is built and
+  # tested on arm64 against Apple's own libm. Pinned to macos-15 rather than
+  # macos-latest, so the image does not change under the job the way the
+  # macos-13 retirement did. See RED-166.
+  #
+  # This is the only native macOS job. The Intel one (macos-15-intel, also
+  # against Homebrew) was retired: Homebrew stopped supporting Intel macOS in
+  # September 2026 and no longer has prebuilt packages for it, so on a current
+  # runner image `brew install` builds every dependency from source and the
+  # job cannot finish inside its time limit. x86_64 macOS is still built by the
+  # 'macOS 10.14 cross' job in ci-matrix. See RED-279.
   macos-native-arm64:
     name: 'macOS 15 native arm64, gui'
     if: github.event_name != 'schedule'
@@ -299,6 +259,8 @@ jobs:
         uses: ./.github/actions/restore-caches
       - name: CI script
         run: ./ci/test_run_all.sh
+      # See the matching step in ci-matrix: make check hides each suite's output
+      # in a log file, so a hang leaves nothing on the console to read.
       - name: Upload unit test logs
         if: failure() || cancelled()
         uses: actions/upload-artifact@v6
