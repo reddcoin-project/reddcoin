@@ -202,12 +202,12 @@ BOOST_AUTO_TEST_CASE(stale_tip_peer_management)
 BOOST_FIXTURE_TEST_CASE(stale_tip_check_without_chain_tip, ChainTestingSetup)
 {
     const CChainParams& chainparams = Params();
-    m_node.chainman->InitializeChainstate(m_node.mempool.get());
-    m_node.chainman->ActiveChainstate().InitCoinsDB(
-        /* cache_size_bytes */ 1 << 23, /* in_memory */ true, /* should_wipe */ false);
-    m_node.chainman->ActiveChainstate().InitCoinsCache(1 << 23);
     {
         LOCK(cs_main);
+        m_node.chainman->InitializeChainstate(m_node.mempool.get());
+        m_node.chainman->ActiveChainstate().InitCoinsDB(
+            /* cache_size_bytes */ 1 << 23, /* in_memory */ true, /* should_wipe */ false);
+        m_node.chainman->ActiveChainstate().InitCoinsCache(1 << 23);
         BOOST_REQUIRE(m_node.chainman->ActiveChain().Tip() == nullptr);
     }
 
