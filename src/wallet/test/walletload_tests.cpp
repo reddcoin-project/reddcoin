@@ -36,6 +36,9 @@ struct WalletLoadTestingSetup : public TestChain100Setup {
         DatabaseOptions options;
         DatabaseStatus status;
         WalletOptions walletoptions;
+        // A plain HD seed, not a mnemonic. It is the default today; stating it
+        // keeps a change of the default from changing what these tests cover.
+        walletoptions.walletType = walletType::bip32Wallet;
         bilingual_str error;
         std::vector<bilingual_str> warnings;
         options.require_create = true;
