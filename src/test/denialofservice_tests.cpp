@@ -194,6 +194,32 @@ BOOST_AUTO_TEST_CASE(stale_tip_peer_management)
     connman->ClearTestNodes();
 }
 
+// The stale tip check runs on the scheduler every EXTRA_PEER_CHECK_INTERVAL
+// from the moment the PeerManager is created, which is before the chainstate
+// is loaded. After -reindex-chainstate the active chain has no tip until the
+// genesis block is connected again, so a slow block index load lets the check
+// run with no tip. It must not dereference the missing tip.
+BOOST_FIXTURE_TEST_CASE(stale_tip_check_without_chain_tip, ChainTestingSetup)
+{
+    const CChainParams& chainparams = Params();
+    {
+        LOCK(cs_main);
+        m_node.chainman->InitializeChainstate(m_node.mempool.get());
+        m_node.chainman->ActiveChainstate().InitCoinsDB(
+            /* cache_size_bytes */ 1 << 23, /* in_memory */ true, /* should_wipe */ false);
+        m_node.chainman->ActiveChainstate().InitCoinsCache(1 << 23);
+        BOOST_REQUIRE(m_node.chainman->ActiveChain().Tip() == nullptr);
+    }
+
+    CAddrMan addrman;
+    auto connman = std::make_unique<ConnmanTestMsg>(0x1337, 0x1337, addrman);
+    auto peerLogic = PeerManager::make(chainparams, *connman, addrman, nullptr,
+                                       *m_node.scheduler, *m_node.chainman, *m_node.mempool, false);
+
+    peerLogic->CheckForStaleTipAndEvictPeers();
+    BOOST_CHECK(!connman->GetTryNewOutboundPeer());
+}
+
 BOOST_AUTO_TEST_CASE(peer_discouragement)
 {
     const CChainParams& chainparams = Params();
