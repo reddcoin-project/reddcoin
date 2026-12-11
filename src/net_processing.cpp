@@ -943,7 +943,13 @@ bool PeerManagerImpl::TipMayBeStale()
 
 bool PeerManagerImpl::CanDirectFetch()
 {
-    return m_chainman.ActiveChain().Tip()->GetBlockTime() > GetAdjustedTime() - m_chainparams.GetConsensus().nPowTargetSpacing * 20;
+    // The active chain has no tip while the coins database is empty, for
+    // example after -reindex-chainstate wiped it and before the genesis block
+    // is connected again. The stale tip check can run in that window when the
+    // block index takes longer than EXTRA_PEER_CHECK_INTERVAL to load.
+    const CBlockIndex* tip = m_chainman.ActiveChain().Tip();
+    if (tip == nullptr) return false;
+    return tip->GetBlockTime() > GetAdjustedTime() - m_chainparams.GetConsensus().nPowTargetSpacing * 20;
 }
 
 static bool PeerHasHeader(CNodeState *state, const CBlockIndex *pindex) EXCLUSIVE_LOCKS_REQUIRED(cs_main)
