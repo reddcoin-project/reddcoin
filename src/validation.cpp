@@ -1752,8 +1752,14 @@ DisconnectResult CChainState::DisconnectBlock(const CBlock& block, const CBlockI
     }
 
     // undo transactions in reverse order
-    bool pos_offset = block.IsProofOfStake();
-    for (int i = block.vtx.size() - 1; i >= pos_offset; i--) {
+    //
+    // Below PoSCoinbaseDisconnectHeight two proof-of-stake coinbases can share
+    // an id, so the later one overwrote the earlier one's coin and undoing the
+    // earlier block would not find it. Those coinbases are left in place. From
+    // that height every coinbase carries its block height, and its outputs are
+    // removed like any other, so a reorg leaves nothing of the stale block.
+    const bool keep_coinbase = block.IsProofOfStake() && pindex->nHeight < m_params.GetConsensus().PoSCoinbaseDisconnectHeight;
+    for (int i = block.vtx.size() - 1; i >= (keep_coinbase ? 1 : 0); i--) {
         const CTransaction &tx = *(block.vtx[i]);
         uint256 hash = tx.GetHash();
         bool is_coinbase = tx.IsCoinBase();
@@ -3297,6 +3303,75 @@ bool InvalidateListedBlocks(CChainState& chainstate, const std::set<uint256>& ha
         }
     }
     return true;
+}
+
+int RemoveStaleCoinbaseOutputs(CChainState& chainstate, const Consensus::Params& consensus)
+{
+    int removed{0};
+    CAmount removed_value{0};
+    {
+        LOCK(cs_main);
+        // A chain below the gate has never connected a block that leaves
+        // anything behind. This is also the case while the coins are being
+        // rebuilt (-reindex-chainstate), when every block is off the chain.
+        if (chainstate.m_chain.Height() < consensus.PoSCoinbaseDisconnectHeight) return 0;
+        CCoinsViewCache& view = chainstate.CoinsTip();
+
+        // Coinbase id of the active block at each height already read.
+        std::map<int, uint256> active_coinbase;
+        auto coinbase_of = [&](const CBlockIndex* pindex, uint256& txid) {
+            CBlock block;
+            if (!ReadBlockFromDisk(block, pindex, consensus) || block.vtx.empty()) return false;
+            txid = block.vtx[0]->GetHash();
+            return true;
+        };
+
+        for (const auto& entry : chainstate.m_blockman.m_block_index) {
+            const CBlockIndex* pindex = entry.second;
+            // Only stale blocks the node has on disk, from the height where
+            // disconnecting a block removes its coinbase. Below that height
+            // the coinbase stays on purpose (see DisconnectBlock).
+            if (pindex->nHeight < consensus.PoSCoinbaseDisconnectHeight) continue;
+            if (!(pindex->nStatus & BLOCK_HAVE_DATA)) continue;
+            if (chainstate.m_chain.Contains(pindex)) continue;
+
+            CBlock block;
+            if (!ReadBlockFromDisk(block, pindex, consensus) || block.vtx.empty()) {
+                LogPrint(BCLog::VALIDATION, "%s: cannot read stale block %s\n", __func__, pindex->GetBlockHash().ToString());
+                continue;
+            }
+            const CTransaction& coinbase = *block.vtx[0];
+            const uint256 txid = coinbase.GetHash();
+
+            // A stale block can share its coinbase with the active block at
+            // the same height. That coin belongs to the active chain. Above
+            // the tip no coin of the active chain can have the block's height.
+            if (const CBlockIndex* active = chainstate.m_chain[pindex->nHeight]) {
+                auto it = active_coinbase.find(pindex->nHeight);
+                if (it == active_coinbase.end()) {
+                    uint256 active_txid;
+                    if (!coinbase_of(active, active_txid)) continue;
+                    it = active_coinbase.emplace(pindex->nHeight, active_txid).first;
+                }
+                if (it->second == txid) continue;
+            }
+
+            for (uint32_t n = 0; n < coinbase.vout.size(); ++n) {
+                const COutPoint out(txid, n);
+                const Coin& coin = view.AccessCoin(out);
+                if (coin.IsSpent() || !coin.IsCoinBase() || coin.nHeight != static_cast<uint32_t>(pindex->nHeight)) continue;
+                LogPrint(BCLog::VALIDATION, "%s: removing %s height %d value %s\n", __func__, out.ToString(), pindex->nHeight, FormatMoney(coin.out.nValue));
+                removed_value += coin.out.nValue;
+                view.SpendCoin(out);
+                ++removed;
+            }
+        }
+    }
+    if (removed > 0) {
+        LogPrintf("Removed %d coinbase outputs of stale blocks from the coin database (%s)\n", removed, FormatMoney(removed_value));
+        chainstate.ForceFlushStateToDisk();
+    }
+    return removed;
 }
 
 void CChainState::ResetBlockFailureFlags(CBlockIndex *pindex) {

@@ -86,6 +86,15 @@ struct Params {
      *  before those rules were enforced. A node that holds one marks it, and
      *  every block built on it, invalid when it starts. */
     std::set<uint256> InvalidBlocks;
+    /** Coinbase transactions of the InvalidBlocks. A node that connected one
+     *  of those blocks may still hold its outputs, so no transaction may spend
+     *  them. */
+    std::set<uint256> InvalidCoinbaseTxids;
+    /** Height from which disconnecting a proof-of-stake block also removes the
+     *  outputs of its coinbase. From this height every coinbase starts with
+     *  its block height, so coinbase ids cannot repeat. Below it two blocks can
+     *  share a coinbase id and the later one overwrote the earlier one's coin. */
+    int PoSCoinbaseDisconnectHeight{0};
     /* The amount of confirmations coinbase/stake needs before being spent */
     int nCoinbaseMaturity;
     /** Block height and hash at which BIP34 becomes active */
