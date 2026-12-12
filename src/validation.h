@@ -127,6 +127,17 @@ extern bool g_parallel_script_checks;
 extern bool fRequireStandard;
 extern bool fCheckBlockIndex;
 extern bool fCheckpointsEnabled;
+
+/**
+ * How far blocks may be downloaded along the header chain ending at pindex.
+ * Below the last checkpoint height, that is the highest checkpoint the chain
+ * has reached, so blocks are fetched one checkpoint interval at a time while
+ * header sync goes on. At or above it, the whole chain. nullptr if the chain
+ * has reached no checkpoint, or does not match the one it has reached.
+ * Returns pindex unchanged when checkpoints are disabled.
+ */
+const CBlockIndex* CheckpointedDownloadTarget(const CBlockIndex* pindex, const CCheckpointData& data);
+
 /** A reorg that replaces at least this many blocks raises a warning (0: never). */
 extern int g_reorg_warn_depth;
 /** A fee rate smaller than this is considered zero fee (for relaying, mining and transaction creation) */

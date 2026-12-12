@@ -1,0 +1,273 @@
+// Copyright (c) 2026 The Reddcoin Core developers
+// Distributed under the MIT software license, see the accompanying
+// file COPYING or http://www.opensource.org/licenses/mit-license.php.
+
+// Header chains checked against the checkpoint map: a header at a checkpoint
+// height must be the checkpointed block, and blocks are only downloaded up to
+// the highest checkpoint a header chain has reached.
+
+#include <arith_uint256.h>
+#include <chain.h>
+#include <chainparams.h>
+#include <consensus/validation.h>
+#include <pow.h>
+#include <primitives/block.h>
+#include <streams.h>
+#include <uint256.h>
+#include <util/strencodings.h>
+#include <validation.h>
+#include <version.h>
+
+#include <test/util/setup_common.h>
+
+#include <boost/test/unit_test.hpp>
+
+#include <deque>
+#include <iterator>
+#include <string>
+#include <vector>
+
+namespace {
+
+// The mainnet headers at heights 1 to 10. Height 10 is the first checkpoint.
+const std::vector<std::string> MAINNET_HEADERS_1_TO_10{
+    "02000000ccdec174ebd4fa10314b3b9ef9cb8adcf9aa87e57ec6ad0d0e3c3c5ad9e068b8a4e6eff44f3be55b5b8b7cd6310b3324b9c4ffb1114905718578721148f68ceab67ee552ffff0f1e30480000",
+    "02000000e2b0dcacd801fc6919781300e8d2f6c29c1dde1e7ada96f05bf44e03215a1f9f75687ad983bf8f44bfa8e8a44c7fcd968731bfa0cba9edb580e2fefc20d625168a81e552ffff0f1ede950200",
+    "0200000093451363762da48f76af07b4a7b28132d45bbed825ea82b9b15d22657c2d3ad7f5161921b264082fd6b1d6f65d43d78e664174b20b961a2f7373fc2636f9186b9081e552ffff0f1e17050000",
+    "020000007ec182cf2e22b844cd27b4255f243e6920a7dcdd4eec893a323004f0930d199ae311f63f033c3889623fc44d319726e95f54efce9705e190374ab760d4036997b084e552ffff0f1e160d0200",
+    "02000000f141fca9cfb0c0742994bd0a7255613b67fcc12777f8f8795907098cc439e388c4a1c50e3d15a56fa128354e1e757894dae95841596919f2fa19c17c185003724b85e552ffff0f1e75850000",
+    "020000003dd4fa8c110b2cb75f052bf418b84cda434d2cf7ca9d087dfac5955d99f7f09d9dc9951b6cef3bf8d8a842af07856e1bf681b2e0151f1d31420cec7a64ec3e83de87e552ffff0f1efda70200",
+    "020000009ec86a586b4fb0d5cdc14845f55de614e1ac95be75a4ed6a0d07211a8a8c5e2164bf9b2501c729868becaa8db490d92a61f83f0e78ec076dce74c2710df050040f8ce552ffff0f1edafd0400",
+    "020000001f85b4ae5f2fb8d8fc013d2d5f6d3556f027a99ee239d7f52ec91649aa33f3764218c270d132b491e3fd2a28bb4509d7feb6bcb122e9bb5e3386e39032031f38258de552ffff0f1e64510100",
+    "0200000069a20046158dcc174191330da5fd25a9cf814cbbfea347efe7a2e6bc5e9f69919167c3d55eaf38643b3d7955248c43475937977fc7172b352de3999adae5ede0508fe552ffff0f1eedc10100",
+    "0200000076d2e87996ed1fb31cd52dd417e915b5419b1db4c206c96c7b7487572078fe4b9c250c2eb7f85d624cca2f634783eec96e37405b043720c127325577d7c23d6e4290e552ffff0f1ebeab0100",
+};
+
+CBlockHeader HeaderFromHex(const std::string& hex)
+{
+    CDataStream stream(ParseHex(hex), SER_NETWORK, PROTOCOL_VERSION);
+    CBlockHeader header;
+    stream >> header;
+    return header;
+}
+
+std::vector<CBlockHeader> MainnetHeaders1To10()
+{
+    std::vector<CBlockHeader> headers;
+    for (const auto& hex : MAINNET_HEADERS_1_TO_10) headers.push_back(HeaderFromHex(hex));
+    return headers;
+}
+
+struct BranchResult {
+    int tip_height{0};     //!< height of the last header the node accepted
+    uint256 tip_hash;      //!< hash of that header
+    int rejected_height{0}; //!< height of the first header the node refused, 0 if none
+    std::string reject_reason;
+};
+
+/**
+ * Offer `count` headers on top of `parent`, one at a time, as a peer would.
+ * Each has the given version, nNonce 0, a timestamp `spacing` seconds after
+ * its parent and the nBits the retarget asks for. They are not the mainnet
+ * blocks. Stops at the first header the node refuses.
+ */
+BranchResult OfferBranch(ChainstateManager& chainman, const CChainParams& params, uint256 parent,
+                         int count, int32_t version, int64_t spacing)
+{
+    BranchResult result;
+    for (int i = 0; i < count; ++i) {
+        CBlockHeader header;
+        header.nVersion = version;
+        header.hashPrevBlock = parent;
+        header.nNonce = 0;
+        int prev_height;
+        {
+            LOCK(cs_main);
+            const CBlockIndex* prev = chainman.m_blockman.LookupBlockIndex(parent);
+            BOOST_REQUIRE(prev != nullptr);
+            prev_height = prev->nHeight;
+            header.nTime = prev->nTime + spacing;
+            header.hashMerkleRoot = ArithToUint256(arith_uint256(prev->nHeight + 1) + (arith_uint256(version) << 64));
+            header.nBits = GetNextWorkRequired(prev, &header, params.GetConsensus());
+        }
+        BlockValidationState state;
+        const CBlockIndex* pindex = nullptr;
+        if (!chainman.ProcessNewBlockHeaders({header}, state, params, &pindex)) {
+            result.rejected_height = prev_height + 1;
+            result.reject_reason = state.GetRejectReason();
+            break;
+        }
+        BOOST_REQUIRE(pindex != nullptr);
+        result.tip_height = pindex->nHeight;
+        parent = header.GetHash();
+        result.tip_hash = parent;
+    }
+    return result;
+}
+
+int FirstCheckpointHeight(const CChainParams& params)
+{
+    return params.Checkpoints().mapCheckpoints.begin()->first;
+}
+
+/** A linear chain of index entries with made-up hashes, for CheckpointedDownloadTarget. */
+struct TestChain {
+    std::deque<uint256> hashes;
+    std::deque<CBlockIndex> blocks;
+
+    explicit TestChain(int length)
+    {
+        for (int h = 0; h < length; ++h) {
+            hashes.push_back(ArithToUint256(arith_uint256(h + 1)));
+            blocks.emplace_back();
+            CBlockIndex& block = blocks.back();
+            block.nHeight = h;
+            block.phashBlock = &hashes.back();
+            block.pprev = h ? &blocks[h - 1] : nullptr;
+            block.BuildSkip();
+        }
+    }
+    const CBlockIndex* at(int height) const { return &blocks.at(height); }
+    const uint256& hash(int height) const { return hashes.at(height); }
+};
+
+struct MainnetSetup : public TestingSetup {
+    MainnetSetup() : TestingSetup{CBaseChainParams::MAIN} {}
+};
+
+} // namespace
+
+BOOST_AUTO_TEST_SUITE(checkpoint_header_tests)
+
+// A header chain on genesis that is not the mainnet chain is refused at the
+// first checkpoint height, even though the node holds no checkpoint yet.
+BOOST_FIXTURE_TEST_CASE(other_chain_on_genesis_refused_at_first_checkpoint, MainnetSetup)
+{
+    const CChainParams& params = Params();
+    const int first_checkpoint = FirstCheckpointHeight(params);
+    BOOST_REQUIRE_EQUAL(first_checkpoint, 10);
+
+    for (const int32_t version : {2, 3}) {
+        const BranchResult r = OfferBranch(*m_node.chainman, params, params.GenesisBlock().GetHash(),
+                                           first_checkpoint + 5, version, /*spacing=*/60);
+        BOOST_CHECK_EQUAL(r.rejected_height, first_checkpoint);
+        BOOST_CHECK_EQUAL(r.reject_reason, "checkpoint-mismatch");
+        BOOST_CHECK_EQUAL(r.tip_height, first_checkpoint - 1);
+    }
+}
+
+// Version 2 headers stamped before CHECK_POW_FROM_NTIME are refused the same way.
+BOOST_FIXTURE_TEST_CASE(old_timestamp_v2_chain_refused_at_first_checkpoint, MainnetSetup)
+{
+    const CChainParams& params = Params();
+    const int first_checkpoint = FirstCheckpointHeight(params);
+    BOOST_REQUIRE(int64_t{params.GenesisBlock().nTime} + (first_checkpoint + 5) * 30 <= CHECK_POW_FROM_NTIME);
+
+    const BranchResult r = OfferBranch(*m_node.chainman, params, params.GenesisBlock().GetHash(),
+                                       first_checkpoint + 5, /*version=*/2, /*spacing=*/30);
+    BOOST_CHECK_EQUAL(r.rejected_height, first_checkpoint);
+    BOOST_CHECK_EQUAL(r.reject_reason, "checkpoint-mismatch");
+}
+
+// The mainnet headers pass the first checkpoint. A chain built on them is only
+// a download target up to that checkpoint until it reaches the next one.
+BOOST_FIXTURE_TEST_CASE(download_target_stops_at_highest_checkpoint_reached, MainnetSetup)
+{
+    const CChainParams& params = Params();
+    const auto& checkpoints = params.Checkpoints();
+    BOOST_REQUIRE(checkpoints.mapCheckpoints.size() >= 2);
+    const int second_checkpoint = std::next(checkpoints.mapCheckpoints.begin())->first;
+
+    const std::vector<CBlockHeader> real = MainnetHeaders1To10();
+    BOOST_REQUIRE_EQUAL(real.back().GetHash(), checkpoints.mapCheckpoints.at(10));
+    {
+        BlockValidationState state;
+        BOOST_REQUIRE_MESSAGE(m_node.chainman->ProcessNewBlockHeaders(real, state, params), state.ToString());
+    }
+
+    // Extend the mainnet headers with headers that are not the mainnet blocks,
+    // staying below the second checkpoint.
+    const BranchResult r = OfferBranch(*m_node.chainman, params, real.back().GetHash(),
+                                       50, /*version=*/2, /*spacing=*/60);
+    BOOST_REQUIRE_EQUAL(r.rejected_height, 0);
+    BOOST_REQUIRE_EQUAL(r.tip_height, 60);
+    BOOST_REQUIRE_LT(r.tip_height, second_checkpoint);
+
+    LOCK(cs_main);
+    const CBlockIndex* below_first = m_node.chainman->m_blockman.LookupBlockIndex(real.at(8).GetHash());
+    const CBlockIndex* first = m_node.chainman->m_blockman.LookupBlockIndex(real.back().GetHash());
+    const CBlockIndex* branch_tip = m_node.chainman->m_blockman.LookupBlockIndex(r.tip_hash);
+    BOOST_REQUIRE(below_first != nullptr && first != nullptr && branch_tip != nullptr);
+    BOOST_CHECK(CheckpointedDownloadTarget(below_first, checkpoints) == nullptr);
+    BOOST_CHECK(CheckpointedDownloadTarget(first, checkpoints) == first);
+    BOOST_CHECK(CheckpointedDownloadTarget(branch_tip, checkpoints) == first);
+}
+
+// Every network's checkpoint map is ascending and, where it has an entry at
+// height 0, that entry is the network's genesis block. A wrong entry would
+// stop block download on that network.
+BOOST_FIXTURE_TEST_CASE(checkpoint_maps_match_genesis, BasicTestingSetup)
+{
+    for (const auto& network : {CBaseChainParams::MAIN, CBaseChainParams::TESTNET, CBaseChainParams::SIGNET, CBaseChainParams::REGTEST}) {
+        const auto params = CreateChainParams(*m_node.args, network);
+        const MapCheckpoints& checkpoints = params->Checkpoints().mapCheckpoints;
+        const auto genesis_checkpoint = checkpoints.find(0);
+        if (genesis_checkpoint != checkpoints.end()) {
+            BOOST_CHECK_MESSAGE(genesis_checkpoint->second == params->GenesisBlock().GetHash(), network);
+        }
+        for (const auto& [height, hash] : checkpoints) {
+            BOOST_CHECK_MESSAGE(height >= 0 && !hash.IsNull(), network << " " << height);
+        }
+        // A genesis-only chain is always a download target.
+        CBlockIndex genesis_index{params->GenesisBlock()};
+        const uint256 genesis_hash = params->GenesisBlock().GetHash();
+        genesis_index.phashBlock = &genesis_hash;
+        if (checkpoints.empty() || genesis_checkpoint != checkpoints.end()) {
+            BOOST_CHECK_MESSAGE(CheckpointedDownloadTarget(&genesis_index, params->Checkpoints()) == &genesis_index, network);
+        }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(download_target_follows_checkpoints)
+{
+    const bool saved = fCheckpointsEnabled;
+    fCheckpointsEnabled = true;
+
+    TestChain chain(40);
+    CCheckpointData data;
+    data.mapCheckpoints = {{10, chain.hash(10)}, {20, chain.hash(20)}, {30, chain.hash(30)}};
+
+    // No checkpoint reached yet: nothing to download.
+    BOOST_CHECK(CheckpointedDownloadTarget(chain.at(5), data) == nullptr);
+    // Between checkpoints: up to the highest one reached.
+    BOOST_CHECK(CheckpointedDownloadTarget(chain.at(10), data) == chain.at(10));
+    BOOST_CHECK(CheckpointedDownloadTarget(chain.at(15), data) == chain.at(10));
+    BOOST_CHECK(CheckpointedDownloadTarget(chain.at(29), data) == chain.at(20));
+    // At or past the last checkpoint: the whole chain.
+    BOOST_CHECK(CheckpointedDownloadTarget(chain.at(30), data) == chain.at(30));
+    BOOST_CHECK(CheckpointedDownloadTarget(chain.at(39), data) == chain.at(39));
+    BOOST_CHECK(CheckpointedDownloadTarget(nullptr, data) == nullptr);
+
+    // A chain whose block at the highest checkpoint reached differs is never a target.
+    CCheckpointData other = data;
+    other.mapCheckpoints[20] = ArithToUint256(arith_uint256(1000));
+    BOOST_CHECK(CheckpointedDownloadTarget(chain.at(15), other) == chain.at(10));
+    BOOST_CHECK(CheckpointedDownloadTarget(chain.at(25), other) == nullptr);
+    other.mapCheckpoints[20] = chain.hash(20);
+    other.mapCheckpoints[30] = ArithToUint256(arith_uint256(1000));
+    BOOST_CHECK(CheckpointedDownloadTarget(chain.at(35), other) == nullptr);
+
+    // Only a genesis checkpoint, as on regtest: every chain is a target.
+    CCheckpointData genesis_only;
+    genesis_only.mapCheckpoints = {{0, chain.hash(0)}};
+    BOOST_CHECK(CheckpointedDownloadTarget(chain.at(0), genesis_only) == chain.at(0));
+    BOOST_CHECK(CheckpointedDownloadTarget(chain.at(39), genesis_only) == chain.at(39));
+
+    // Checkpoints disabled: the chain is returned unchanged.
+    fCheckpointsEnabled = false;
+    BOOST_CHECK(CheckpointedDownloadTarget(chain.at(5), data) == chain.at(5));
+    BOOST_CHECK(CheckpointedDownloadTarget(chain.at(25), other) == chain.at(25));
+    fCheckpointsEnabled = saved;
+}
+
+BOOST_AUTO_TEST_SUITE_END()

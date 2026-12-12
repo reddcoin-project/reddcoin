@@ -1350,6 +1350,9 @@ bool CChainState::IsInitialBlockDownload() const
         return true;
     if (m_chain.Tip()->nChainWork < nMinimumChainWork)
         return true;
+    if (fCheckpointsEnabled && !m_params.Checkpoints().mapCheckpoints.empty() &&
+        m_chain.Height() < m_params.Checkpoints().GetHeight())
+        return true;
     if (m_chain.Tip()->GetBlockTime() < (GetTime() - nMaxTipAge))
         return true;
     LogPrintf("Leaving InitialBlockDownload (latching to false)\n");
@@ -3682,6 +3685,23 @@ CBlockIndex* BlockManager::GetLastCheckpoint(const CCheckpointData& data)
     return nullptr;
 }
 
+const CBlockIndex* CheckpointedDownloadTarget(const CBlockIndex* pindex, const CCheckpointData& data)
+{
+    if (pindex == nullptr || !fCheckpointsEnabled || data.mapCheckpoints.empty()) return pindex;
+
+    // The highest checkpoint at or below the header's height.
+    auto checkpoint = data.mapCheckpoints.upper_bound(pindex->nHeight);
+    if (checkpoint == data.mapCheckpoints.begin()) return nullptr;
+    --checkpoint;
+
+    const CBlockIndex* ancestor = pindex->GetAncestor(checkpoint->first);
+    if (ancestor == nullptr || ancestor->GetBlockHash() != checkpoint->second) return nullptr;
+
+    // Past the last checkpoint the whole chain may be downloaded. Below it,
+    // only up to the checkpoint it has reached.
+    return checkpoint->first == data.GetHeight() ? pindex : ancestor;
+}
+
 /** Context-dependent validity checks.
  *  By "context", we mean only the previous block headers, but not the UTXO
  *  set; UTXO-related validity checks are done in ConnectBlock().
@@ -3695,6 +3715,17 @@ static bool ContextualCheckBlockHeader(const CBlockHeader& block, BlockValidatio
 {
     assert(pindexPrev != nullptr);
     const int nHeight = pindexPrev->nHeight + 1;
+
+    // A header at a checkpoint height must be the checkpointed block, whatever
+    // the block index already holds.
+    if (fCheckpointsEnabled) {
+        const MapCheckpoints& checkpoints = params.Checkpoints().mapCheckpoints;
+        const auto checkpoint = checkpoints.find(nHeight);
+        if (checkpoint != checkpoints.end() && block.GetHash() != checkpoint->second) {
+            LogPrintf("ERROR: %s: block at checkpoint height %d does not match the checkpoint\n", __func__, nHeight);
+            return state.Invalid(BlockValidationResult::BLOCK_CHECKPOINT, "checkpoint-mismatch");
+        }
+    }
 
     // Check proof of work. For a proof-of-stake block nBits is the stake
     // target the kernel is checked against, so it must be the one the
