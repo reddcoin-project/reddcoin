@@ -909,6 +909,9 @@ bool AppInitParameterInteraction(const ArgsManager& args)
 
     fCheckBlockIndex = args.GetBoolArg("-checkblockindex", chainparams.DefaultConsistencyChecks());
     fCheckpointsEnabled = args.GetBoolArg("-checkpoints", DEFAULT_CHECKPOINTS_ENABLED);
+    if (!fCheckpointsEnabled && chainparams.NetworkIDString() == CBaseChainParams::MAIN) {
+        return InitError(_("-checkpoints=0 is not supported on mainnet."));
+    }
     g_reorg_warn_depth = std::max<int64_t>(0, args.GetArg("-reorgwarndepth", DEFAULT_REORG_WARN_DEPTH));
 
     hashAssumeValid = uint256S(args.GetArg("-assumevalid", chainparams.GetConsensus().defaultAssumeValid.GetHex()));
