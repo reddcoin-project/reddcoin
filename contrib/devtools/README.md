@@ -32,6 +32,31 @@ Renders the app icons (`src/qt/res/icons/bitcoin.{png,ico,icns}`,
 It renders the SVGs with a headless Chrome or Chromium (found on `PATH`, or
 `--chrome PATH`) and needs nothing else beyond Python.
 
+check-checkpoints.py
+====================
+
+Checks the checkpoints, `defaultAssumeValid` and `nMinimumChainWork` in
+`src/chainparams.cpp` against one or more running nodes, using read-only RPCs.
+Each `--cli` is the `reddcoin-cli` command line for one node. Every
+checkpoint must match the block hash at its height on every node.
+
+```
+./contrib/devtools/check-checkpoints.py --cli "src/reddcoin-cli -datadir=$HOME/.reddcoin"
+```
+
+`--ref` reads the file from a git ref instead of the working tree, and can be
+repeated to check several release lines. `--chain test` checks testnet.
+
+To prepare a release, `--new` prints new checkpoint entries
+(`--new spacing:40320` for one every 40,320 blocks after the last checkpoint,
+or `--new <height>`), and `--chaindata <height>` prints `nMinimumChainWork`,
+`defaultAssumeValid` and `chainTxData` for that block. An entry is printed
+only when every node returns the same hash and the height is at least
+`--min-depth` blocks (default 5000) behind every node's tip. Use nodes that
+synced separately, so that one node's view of the chain is not taken on trust.
+
+The script exits with status 1 if any check fails.
+
 copyright\_header.py
 ====================
 
