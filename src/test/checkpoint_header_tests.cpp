@@ -3,8 +3,9 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 // Header chains checked against the checkpoint map: a header at a checkpoint
-// height must be the checkpointed block, and blocks are only downloaded up to
-// the highest checkpoint a header chain has reached.
+// height must be the checkpointed block, blocks are only downloaded up to
+// the highest checkpoint a header chain has reached, and a node stays in
+// initial block download until its tip passes the last checkpoint.
 
 #include <arith_uint256.h>
 #include <chain.h>
@@ -15,6 +16,7 @@
 #include <streams.h>
 #include <uint256.h>
 #include <util/strencodings.h>
+#include <util/time.h>
 #include <validation.h>
 #include <version.h>
 
@@ -226,6 +228,54 @@ BOOST_FIXTURE_TEST_CASE(checkpoint_maps_match_genesis, BasicTestingSetup)
             BOOST_CHECK_MESSAGE(CheckpointedDownloadTarget(&genesis_index, params->Checkpoints()) == &genesis_index, network);
         }
     }
+}
+
+namespace {
+
+// Meets every other condition for leaving initial block download: no minimum
+// chain work, and the clock set to the tip's time so the tip is recent.
+// Undone when it goes out of scope.
+struct RecentTipConditions {
+    const arith_uint256 saved_minimum_chain_work{nMinimumChainWork};
+    explicit RecentTipConditions(int64_t tip_time)
+    {
+        nMinimumChainWork = 0;
+        SetMockTime(tip_time);
+    }
+    ~RecentTipConditions()
+    {
+        nMinimumChainWork = saved_minimum_chain_work;
+        SetMockTime(0);
+        fCheckpointsEnabled = DEFAULT_CHECKPOINTS_ENABLED;
+    }
+};
+
+} // namespace
+
+// A node stays in initial block download while its tip is below the last
+// checkpoint, even when the tip is recent and has the minimum chain work.
+BOOST_FIXTURE_TEST_CASE(initial_block_download_lasts_until_last_checkpoint, MainnetSetup)
+{
+    CChainState& chainstate = m_node.chainman->ActiveChainstate();
+    BOOST_REQUIRE_EQUAL(WITH_LOCK(cs_main, return chainstate.m_chain.Height()), 0);
+    BOOST_REQUIRE(Params().Checkpoints().GetHeight() > 0);
+
+    RecentTipConditions conditions{Params().GenesisBlock().GetBlockTime()};
+    BOOST_CHECK(chainstate.IsInitialBlockDownload());
+
+    // Only the checkpoint rule kept it there: without checkpoints it leaves.
+    fCheckpointsEnabled = false;
+    BOOST_CHECK(!chainstate.IsInitialBlockDownload());
+}
+
+// With only a genesis checkpoint, as on regtest, the rule changes nothing.
+BOOST_FIXTURE_TEST_CASE(initial_block_download_genesis_checkpoint_only, RegTestingSetup)
+{
+    CChainState& chainstate = m_node.chainman->ActiveChainstate();
+    BOOST_REQUIRE_EQUAL(Params().Checkpoints().GetHeight(), 0);
+
+    RecentTipConditions conditions{WITH_LOCK(cs_main, return chainstate.m_chain.Tip()->GetBlockTime())};
+    BOOST_CHECK(!chainstate.IsInitialBlockDownload());
 }
 
 BOOST_AUTO_TEST_CASE(download_target_follows_checkpoints)
