@@ -125,6 +125,16 @@ if [ "$RUN_FUNCTIONAL_TESTS" = "true" ]; then
     OPENSSL_PREFIX="$(brew --prefix openssl@3)"
     SCRYPT_BUILD_ENV="CFLAGS=-I${OPENSSL_PREFIX}/include LDFLAGS=-L${OPENSSL_PREFIX}/lib"
   fi
+  # PEP 668 images (ubuntu:24.04 onwards) mark the system Python externally
+  # managed, and pip then refuses to install into it: "error:
+  # externally-managed-environment". Pass the override only where pip offers
+  # it: older images reject an option they do not know, and do not need it.
+  # These containers are disposable and nothing in them depends on the distro
+  # Python, which is what the marker protects. macOS installs into a venv, which
+  # is not externally managed.
+  if [ "$CI_OS_NAME" != "macos" ] && DOCKER_EXEC pip3 install --help 2>/dev/null | grep -q -- --break-system-packages; then
+    PIP_USER_FLAG="${PIP_USER_FLAG} --break-system-packages"
+  fi
   ${CI_RETRY_EXE} DOCKER_EXEC pip3 install ${PIP_USER_FLAG} setuptools wheel
   ${CI_RETRY_EXE} DOCKER_EXEC ${SCRYPT_BUILD_ENV} pip3 install ${PIP_USER_FLAG} scrypt
 fi
