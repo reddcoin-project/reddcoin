@@ -5,15 +5,19 @@
 // Header chains checked against the checkpoint map: a header at a checkpoint
 // height must be the checkpointed block, blocks are only downloaded up to
 // the highest checkpoint a header chain has reached, and a node stays in
-// initial block download until its tip passes the last checkpoint. Header
-// chains whose work would pass 2^256 are refused, and left out at load.
+// initial block download until its tip passes the last checkpoint. Full
+// blocks get the same checkpoint checks as headers. Header chains whose work
+// would pass 2^256 are refused, and left out at load.
 
 #include <arith_uint256.h>
 #include <chain.h>
 #include <chainparams.h>
+#include <consensus/merkle.h>
 #include <consensus/validation.h>
 #include <pow.h>
 #include <primitives/block.h>
+#include <primitives/transaction.h>
+#include <script/script.h>
 #include <streams.h>
 #include <sync.h>
 #include <txdb.h>
@@ -21,6 +25,7 @@
 #include <util/strencodings.h>
 #include <util/time.h>
 #include <validation.h>
+#include <validationinterface.h>
 #include <version.h>
 
 #include <test/util/setup_common.h>
@@ -29,6 +34,7 @@
 
 #include <deque>
 #include <iterator>
+#include <memory>
 #include <set>
 #include <string>
 #include <vector>
@@ -207,6 +213,164 @@ BOOST_FIXTURE_TEST_CASE(download_target_stops_at_highest_checkpoint_reached, Mai
     BOOST_CHECK(CheckpointedDownloadTarget(below_first, checkpoints) == nullptr);
     BOOST_CHECK(CheckpointedDownloadTarget(first, checkpoints) == first);
     BOOST_CHECK(CheckpointedDownloadTarget(branch_tip, checkpoints) == first);
+}
+
+namespace {
+
+/**
+ * A full block on `parent` that is not a mainnet block: version 2, nNonce 0,
+ * stamped `spacing` seconds after its parent, with the nBits the retarget asks
+ * for and a coinbase that pays nothing.
+ */
+std::shared_ptr<CBlock> MakeBlock(ChainstateManager& chainman, const CChainParams& params, const uint256& parent, int64_t spacing)
+{
+    auto block = std::make_shared<CBlock>();
+    LOCK(cs_main);
+    const CBlockIndex* prev = chainman.m_blockman.LookupBlockIndex(parent);
+    BOOST_REQUIRE(prev != nullptr);
+    block->nVersion = 2;
+    block->hashPrevBlock = parent;
+    block->nTime = prev->nTime + spacing;
+    block->nNonce = 0;
+    block->nBits = GetNextWorkRequired(prev, block.get(), params.GetConsensus());
+
+    CMutableTransaction coinbase;
+    coinbase.nVersion = 1;
+    coinbase.nTime = block->nTime;
+    coinbase.vin.resize(1);
+    coinbase.vin[0].prevout.SetNull();
+    coinbase.vin[0].scriptSig = CScript() << (prev->nHeight + 1) << OP_0;
+    coinbase.vout.emplace_back(0, CScript() << OP_TRUE);
+    block->vtx.push_back(MakeTransactionRef(std::move(coinbase)));
+    block->hashMerkleRoot = BlockMerkleRoot(*block);
+    return block;
+}
+
+/** Records why one block was refused. */
+class RejectRecorder : public CValidationInterface
+{
+public:
+    explicit RejectRecorder(const uint256& hash) : m_hash{hash} {}
+    std::string reason;
+
+protected:
+    void BlockChecked(const CBlock& block, const BlockValidationState& state) override
+    {
+        if (block.GetHash() == m_hash && !state.IsValid()) reason = state.GetRejectReason();
+    }
+
+private:
+    const uint256 m_hash;
+};
+
+struct SubmitResult {
+    bool accepted{false};
+    std::string reject_reason;
+};
+
+/**
+ * Hand a full block to the node. force = true is how submitblock and a block
+ * the node asked for arrive; force = false is a block a peer sent unasked.
+ */
+SubmitResult Submit(ChainstateManager& chainman, const CChainParams& params, const std::shared_ptr<CBlock>& block, bool force)
+{
+    auto recorder = std::make_shared<RejectRecorder>(block->GetHash());
+    RegisterSharedValidationInterface(recorder);
+    SubmitResult result;
+    result.accepted = chainman.ProcessNewBlock(params, block, force, /*new_block=*/nullptr);
+    UnregisterSharedValidationInterface(recorder);
+    result.reject_reason = recorder->reason;
+    return result;
+}
+
+bool InBlockIndex(ChainstateManager& chainman, const uint256& hash)
+{
+    LOCK(cs_main);
+    return chainman.m_blockman.LookupBlockIndex(hash) != nullptr;
+}
+
+int ActiveHeight(ChainstateManager& chainman)
+{
+    LOCK(cs_main);
+    return chainman.ActiveChain().Height();
+}
+
+} // namespace
+
+// A full block stamped before CHECK_POW_FROM_NTIME, at a checkpoint height but
+// not the checkpointed block, is refused like its header, whether it was asked
+// for or not. Nothing of it is stored.
+BOOST_FIXTURE_TEST_CASE(old_timestamp_full_block_refused_at_first_checkpoint, MainnetSetup)
+{
+    const CChainParams& params = Params();
+    const int first_checkpoint = FirstCheckpointHeight(params);
+    BOOST_REQUIRE(int64_t{params.GenesisBlock().nTime} + first_checkpoint * 30 <= CHECK_POW_FROM_NTIME);
+
+    const BranchResult r = OfferBranch(*m_node.chainman, params, params.GenesisBlock().GetHash(),
+                                       first_checkpoint - 1, /*version=*/2, /*spacing=*/30);
+    BOOST_REQUIRE_EQUAL(r.rejected_height, 0);
+    BOOST_REQUIRE_EQUAL(r.tip_height, first_checkpoint - 1);
+
+    const auto block = MakeBlock(*m_node.chainman, params, r.tip_hash, /*spacing=*/30);
+    BOOST_REQUIRE_LE(block->GetBlockTime(), CHECK_POW_FROM_NTIME);
+    BOOST_REQUIRE(block->GetHash() != params.Checkpoints().mapCheckpoints.at(first_checkpoint));
+
+    for (const bool force : {true, false}) {
+        const SubmitResult s = Submit(*m_node.chainman, params, block, force);
+        BOOST_CHECK_MESSAGE(!s.accepted, "force=" << force);
+        BOOST_CHECK_EQUAL(s.reject_reason, "checkpoint-mismatch");
+        BOOST_CHECK(!InBlockIndex(*m_node.chainman, block->GetHash()));
+    }
+    BOOST_CHECK_EQUAL(ActiveHeight(*m_node.chainman), 0);
+}
+
+// On a fresh node, a block a peer sends unasked below the first checkpoint is
+// not stored or connected: its chain has less work than the minimum. Nor is it
+// ever a download target, so the node never asks for it.
+BOOST_FIXTURE_TEST_CASE(unrequested_full_block_below_first_checkpoint_not_stored, MainnetSetup)
+{
+    const CChainParams& params = Params();
+    const auto block = MakeBlock(*m_node.chainman, params, params.GenesisBlock().GetHash(), /*spacing=*/30);
+    BOOST_REQUIRE(block->GetHash() != MainnetHeaders1To10().front().GetHash());
+
+    const SubmitResult s = Submit(*m_node.chainman, params, block, /*force=*/false);
+    BOOST_CHECK(s.accepted);
+    BOOST_CHECK_EQUAL(s.reject_reason, "");
+    BOOST_CHECK_EQUAL(ActiveHeight(*m_node.chainman), 0);
+
+    LOCK(cs_main);
+    const CBlockIndex* pindex = m_node.chainman->m_blockman.LookupBlockIndex(block->GetHash());
+    BOOST_REQUIRE(pindex != nullptr);
+    BOOST_CHECK(pindex->nChainWork < nMinimumChainWork);
+    BOOST_CHECK(!(pindex->nStatus & BLOCK_HAVE_DATA));
+    BOOST_CHECK(CheckpointedDownloadTarget(pindex, params.Checkpoints()) == nullptr);
+}
+
+// A node that holds the mainnet headers up to a checkpoint refuses a full block
+// on another chain below that checkpoint, asked for or not, and stores none of it.
+BOOST_FIXTURE_TEST_CASE(full_block_forking_below_last_checkpoint_refused, MainnetSetup)
+{
+    const CChainParams& params = Params();
+    const std::vector<CBlockHeader> real = MainnetHeaders1To10();
+    {
+        BlockValidationState state;
+        BOOST_REQUIRE_MESSAGE(m_node.chainman->ProcessNewBlockHeaders(real, state, params), state.ToString());
+    }
+
+    for (const int height : {1, 5, 9}) {
+        const uint256 parent = height == 1 ? params.GenesisBlock().GetHash() : real.at(height - 2).GetHash();
+        const auto block = MakeBlock(*m_node.chainman, params, parent, /*spacing=*/30);
+        BOOST_REQUIRE(block->GetHash() != real.at(height - 1).GetHash());
+        BOOST_REQUIRE_LE(block->GetBlockTime(), CHECK_POW_FROM_NTIME);
+
+        for (const bool force : {true, false}) {
+            const SubmitResult s = Submit(*m_node.chainman, params, block, force);
+            BOOST_CHECK_MESSAGE(!s.accepted, "height=" << height << " force=" << force);
+            BOOST_CHECK_EQUAL(s.reject_reason, "bad-fork-prior-to-checkpoint");
+            BOOST_CHECK(!InBlockIndex(*m_node.chainman, block->GetHash()));
+        }
+    }
+    BOOST_CHECK_EQUAL(ActiveHeight(*m_node.chainman), 0);
 }
 
 // Every network's checkpoint map is ascending and, where it has an entry at
