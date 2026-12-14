@@ -130,8 +130,8 @@ public:
         consensus.vDeployments[Consensus::DEPLOYMENT_TAPROOT].nTimeout = Consensus::BIP9Deployment::NO_TIMEOUT;
         consensus.vDeployments[Consensus::DEPLOYMENT_TAPROOT].min_activation_height = 0; // No activation delay
 
-        consensus.nMinimumChainWork = uint256S("0x0000000000000000000000000000000000000000000000002d1b2ee9b71878c9");
-        consensus.defaultAssumeValid = uint256S("0x28a1837b52679c93a13c10788ec40262f92d43dbd21257189cc4d245acdd7092");  // 6570000
+        consensus.nMinimumChainWork = uint256S("0x0000000000000000000000000000000000000000000000002ec3f884a3de712b");
+        consensus.defaultAssumeValid = uint256S("0x192913fc4a74cd792964bd866b338b678583cb7a7047bb8d70c02bf09616cefa");  // 6730000
 
         /**
          * The message start string is designed to be unlikely to occur in normal data.
@@ -338,6 +338,31 @@ public:
                 {5647879, uint256S("0x56530119101dc7e959cc04e55c6048ddf2ab4440aa614b9dfc1185e6bf565f78")},
                 {5688199, uint256S("0x124b519807dc416f4d4bd0a63a21bd48118a2fe4d625b89581e10ce91c996a19")},
                 {5728519, uint256S("0x979c540d1580cbab3c4b7a84596e823c771d95544dc6f5c5785550b14b0f31fe")},
+                {5768839, uint256S("0xee274fe0851538a1b0cd7f2ef11e7f5a8af8a855e0064a0cfad5ccbd0aca757b")},
+                {5809159, uint256S("0xb9a2920a0c1c3197ff83b3f97c74fd89a1b5fc107a78771c64a2708001519e36")},
+                {5849479, uint256S("0x689b2e181979ee352cd273956cfc8de731681c7ff090c4e21c43bca11975e5de")},
+                {5889799, uint256S("0xa855801ef137c4559efb0090ffc69611ad1da02ec432ac49cbe54168f7b7bfca")},
+                {5930119, uint256S("0xbeaa26de1f0ba2dafa1def5fd6eb76c7889a0cc5b63de803135b400715e29beb")},
+                {5970439, uint256S("0x444c0cbc3d4092e61cc4d4c3b3455a33fd67eca0b6a1f87b845fbaf3e6de9c8a")},
+                {6010759, uint256S("0x2123ba3976b71e96c1f6231444627c5ea466478066421354debc502c449cbcbc")},
+                {6051079, uint256S("0x9253aee6a1f633cad58157963375079843a7dfca177bd1f093372ffe5f02a1ec")},
+                {6091399, uint256S("0x3b3c5870fc09d5e9859a8791b703ecb38e0e5443cca93900243d3d793a781547")},
+                {6131719, uint256S("0x029ff75ae2e0ad4494d86b3d0b75b929354b3cf271bee99240f58e2803ed6be6")},
+                {6172039, uint256S("0xcefc082d8483d62cba85c41f01cb1163c12b0ef6349f8bac354ef720c1e4546c")},
+                {6212359, uint256S("0xa15a3b81f8645ffac92da1ec49a3ec1f821d2d8889e2b8496846d0d377fc4a99")},
+                {6252679, uint256S("0x101f0536e9a1f9336dd8cf8128cbfe072cd68c8b0878143c8bdc79a06a07870a")},
+                {6292999, uint256S("0x77876c1d0435668706bda34e3e7fd8cdc7461d5bd27b8ac8e745dddcead7aa2d")},
+                {6333319, uint256S("0x5f9e2df79a11f386e5bdaef58bfd1fbef5ce1524f88f89522c3583c4b6458705")},
+                {6373639, uint256S("0xdfe8d9d7daf4985eeb4b3272bf530d7b4010f82bb4d5503eae679e4a3c4eb60b")},
+                {6413959, uint256S("0xb5c035a1e95d58e2c1e17d49620eb14b371ae4e340da07b2fb7e63f00f0a3598")},
+                {6454279, uint256S("0xa72ff2a4491991e885e07cb0b56974fcf424bbc867d80ab1fab361cd40817516")},
+                {6494599, uint256S("0x4c4f5f394feeea52f34c090d4210c2add843bcc742fd7fba20d5d70e58ad599d")},
+                {6534919, uint256S("0xffa943ddf8f85e1d4a4e232459590bc4ec4f8d2e4d49f1a29a39dfd8ccc1c6e7")},
+                {6575239, uint256S("0x551b4dea33361298ddae9e12686ff0f9fc73e6213db685c84d602ae553eb8a6f")},
+                {6615559, uint256S("0x2d1552e4d824426741c067e93856837cb08493a09ba2726cc147cbe6a70cb026")},
+                {6655879, uint256S("0x9ba38031cbf00c192bf955d1dcd02333856198121a64f7ed3a8e487ed99f64f8")},
+                {6696199, uint256S("0x92a3d72edec0e797db1a6d0b444e7d32ee2df587d941b4f05e35033f9ad270a2")},
+                {6730000, uint256S("0x192913fc4a74cd792964bd866b338b678583cb7a7047bb8d70c02bf09616cefa")},
             }
         };
 
@@ -346,10 +371,10 @@ public:
         };
 
         chainTxData = ChainTxData{
-            // Data from RPC: getchaintxstats 4096 28a1837b52679c93a13c10788ec40262f92d43dbd21257189cc4d245acdd7092
-            /* nTime    */ 1787088804,
-            /* nTxCount */ 16718925,
-            /* dTxRate  */ 0.03396971364955075,
+            // Data from RPC: getchaintxstats 4096 192913fc4a74cd792964bd866b338b678583cb7a7047bb8d70c02bf09616cefa
+            /* nTime    */ 1796758368,
+            /* nTxCount */ 17041240,
+            /* dTxRate  */ 0.03018051071323745,
         };
     }
 };
