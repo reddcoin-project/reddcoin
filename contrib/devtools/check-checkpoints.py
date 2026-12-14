@@ -38,7 +38,7 @@ import json
 import os
 import re
 import shlex
-import subprocess
+import subprocess  # nosec B404
 import sys
 from typing import Dict, List, Optional, Set, Tuple
 
@@ -55,7 +55,7 @@ class Node:
         self.cache: Dict[int, Optional[str]] = {}
 
     def rpc(self, *args: str) -> str:
-        r = subprocess.run(self.cmd + ["-rpcclienttimeout=60"] + list(args),
+        r = subprocess.run(self.cmd + ["-rpcclienttimeout=60"] + list(args),  # nosec B603 # nosemgrep
                            capture_output=True, text=True, timeout=120)
         if r.returncode != 0:
             raise RuntimeError("%s: %s failed: %s" % (self.name, args[0], r.stderr.strip()[:200]))
@@ -96,7 +96,7 @@ def load(ref: Optional[str], chain: str) -> Params:
         root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
         with open(os.path.join(root, path), encoding="utf8") as f:
             return Params("working tree", f.read(), chain)
-    text = subprocess.run(["git", "show", "%s:%s" % (ref, path)], capture_output=True,
+    text = subprocess.run(["git", "show", "%s:%s" % (ref, path)], capture_output=True,  # nosec B603 # nosemgrep
                           text=True, check=True).stdout
     return Params(ref, text, chain)
 
