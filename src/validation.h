@@ -12,6 +12,7 @@
 #endif
 
 #include <amount.h>
+#include <arith_uint256.h>
 #include <attributes.h>
 #include <coins.h>
 #include <consensus/validation.h>
@@ -134,6 +135,12 @@ extern bool fCheckpointsEnabled;
  * Returns pindex unchanged when checkpoints are disabled.
  */
 const CBlockIndex* CheckpointedDownloadTarget(const CBlockIndex* pindex, const CCheckpointData& data);
+
+/**
+ * Whether adding a block's proof to its parent's chain work would pass 2^256.
+ * A chain whose work is exactly 2^256 - 1 does not overflow.
+ */
+bool ChainWorkOverflows(const arith_uint256& prev_chain_work, const arith_uint256& block_proof);
 
 /** A reorg that replaces at least this many blocks raises a warning (0: never). */
 extern int g_reorg_warn_depth;

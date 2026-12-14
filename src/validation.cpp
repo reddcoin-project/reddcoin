@@ -3628,6 +3628,13 @@ CBlockIndex* BlockManager::GetLastCheckpoint(const CCheckpointData& data)
     return nullptr;
 }
 
+bool ChainWorkOverflows(const arith_uint256& prev_chain_work, const arith_uint256& block_proof)
+{
+    // arith_uint256 addition wraps modulo 2^256, so the sum is smaller than
+    // either term exactly when it overflowed.
+    return prev_chain_work + block_proof < prev_chain_work;
+}
+
 const CBlockIndex* CheckpointedDownloadTarget(const CBlockIndex* pindex, const CCheckpointData& data)
 {
     if (pindex == nullptr || !fCheckpointsEnabled || data.mapCheckpoints.empty()) return pindex;
@@ -3893,6 +3900,14 @@ bool BlockManager::AcceptBlockHeader(const CBlockHeader& block, BlockValidationS
                     return state.Invalid(BlockValidationResult::BLOCK_INVALID_PREV, "bad-prevblk");
                 }
             }
+        }
+
+        // The chain work of a header chain is a 256-bit sum. Refuse a header
+        // that would make it wrap. The header is not stored, so it is not
+        // remembered as failed either.
+        if (ChainWorkOverflows(pindexPrev->nChainWork, GetBlockProof(CBlockIndex{block}))) {
+            LogPrintf("ERROR: %s: chain work of %s would overflow\n", __func__, hash.ToString());
+            return state.Invalid(BlockValidationResult::BLOCK_INVALID_HEADER, "chainwork-overflow");
         }
     }
     CBlockIndex* pindex = AddToBlockIndex(block);
@@ -4290,11 +4305,24 @@ bool BlockManager::LoadBlockIndex(
         vSortedByHeight.push_back(std::make_pair(pindex->nHeight, pindex));
     }
     sort(vSortedByHeight.begin(), vSortedByHeight.end());
+    // Entries whose chain work would pass 2^256, and everything built on them.
+    // Earlier versions could store such header chains.
+    std::set<CBlockIndex*> overflowed;
     for (const std::pair<int, CBlockIndex*>& item : vSortedByHeight)
     {
         if (ShutdownRequested()) return false;
         CBlockIndex* pindex = item.second;
-        pindex->nChainWork = (pindex->pprev ? pindex->pprev->nChainWork : 0) + GetBlockProof(*pindex);
+        const arith_uint256 prev_chain_work = pindex->pprev ? pindex->pprev->nChainWork : 0;
+        const arith_uint256 block_proof = GetBlockProof(*pindex);
+        if ((pindex->pprev && overflowed.count(pindex->pprev)) || ChainWorkOverflows(prev_chain_work, block_proof)) {
+            if (pindex->nTx > 0) {
+                return error("%s: chain work of block %s overflows. Please restart with -reindex.", __func__, pindex->GetBlockHash().ToString());
+            }
+            // Header only: leave it out of the index.
+            overflowed.insert(pindex);
+            continue;
+        }
+        pindex->nChainWork = prev_chain_work + block_proof;
         pindex->nTimeMax = (pindex->pprev ? std::max(pindex->pprev->nTimeMax, pindex->nTime) : pindex->nTime);
         // We can link the chain of blocks for which we've received transactions at some point.
         // Pruned nodes may have deleted the block.
@@ -4323,6 +4351,16 @@ bool BlockManager::LoadBlockIndex(
             pindex->BuildSkip();
         if (pindex->IsValid(BLOCK_VALID_TREE) && (pindexBestHeader == nullptr || CBlockIndexWorkComparator()(pindexBestHeader, pindex)))
             pindexBestHeader = pindex;
+    }
+
+    if (!overflowed.empty()) {
+        // Nothing else points at these entries yet: their descendants are in
+        // the set too, and none was made a candidate, failed or best entry.
+        for (CBlockIndex* pindex : overflowed) {
+            m_block_index.erase(pindex->GetBlockHash());
+            delete pindex;
+        }
+        LogPrintf("%s: left out %u header-only block index entries whose chain work overflows\n", __func__, overflowed.size());
     }
 
     return true;

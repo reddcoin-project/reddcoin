@@ -5,7 +5,8 @@
 // Header chains checked against the checkpoint map: a header at a checkpoint
 // height must be the checkpointed block, blocks are only downloaded up to
 // the highest checkpoint a header chain has reached, and a node stays in
-// initial block download until its tip passes the last checkpoint.
+// initial block download until its tip passes the last checkpoint. Header
+// chains whose work would pass 2^256 are refused, and left out at load.
 
 #include <arith_uint256.h>
 #include <chain.h>
@@ -14,6 +15,8 @@
 #include <pow.h>
 #include <primitives/block.h>
 #include <streams.h>
+#include <sync.h>
+#include <txdb.h>
 #include <uint256.h>
 #include <util/strencodings.h>
 #include <util/time.h>
@@ -26,6 +29,7 @@
 
 #include <deque>
 #include <iterator>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -318,6 +322,149 @@ BOOST_AUTO_TEST_CASE(download_target_follows_checkpoints)
     BOOST_CHECK(CheckpointedDownloadTarget(chain.at(5), data) == chain.at(5));
     BOOST_CHECK(CheckpointedDownloadTarget(chain.at(25), other) == chain.at(25));
     fCheckpointsEnabled = saved;
+}
+
+BOOST_AUTO_TEST_CASE(chain_work_overflow_boundary)
+{
+    const arith_uint256 max_work = ~arith_uint256(0);
+    BOOST_CHECK(!ChainWorkOverflows(0, 0));
+    BOOST_CHECK(!ChainWorkOverflows(0, max_work));
+    BOOST_CHECK(!ChainWorkOverflows(max_work, 0));
+    BOOST_CHECK(!ChainWorkOverflows(max_work - 5, 5));
+    BOOST_CHECK(ChainWorkOverflows(max_work - 5, 6));
+    BOOST_CHECK(ChainWorkOverflows(max_work, 1));
+    BOOST_CHECK(ChainWorkOverflows(max_work, max_work));
+}
+
+// Headers one second apart on top of the mainnet headers drive the retarget
+// down until each header claims close to 2^255 work. The header whose chain
+// work would pass 2^256 is refused and not stored, and the node keeps the
+// headers below it.
+BOOST_FIXTURE_TEST_CASE(chain_work_overflow_refused, MainnetSetup)
+{
+    const CChainParams& params = Params();
+    const std::vector<CBlockHeader> real = MainnetHeaders1To10();
+    {
+        BlockValidationState state;
+        BOOST_REQUIRE_MESSAGE(m_node.chainman->ProcessNewBlockHeaders(real, state, params), state.ToString());
+    }
+
+    const int second_checkpoint = std::next(params.Checkpoints().mapCheckpoints.begin())->first;
+    const BranchResult r = OfferBranch(*m_node.chainman, params, real.back().GetHash(),
+                                       second_checkpoint - 20, /*version=*/2, /*spacing=*/1);
+    BOOST_REQUIRE_GT(r.rejected_height, 10);
+    BOOST_CHECK_LT(r.rejected_height, second_checkpoint);
+    BOOST_CHECK_EQUAL(r.reject_reason, "chainwork-overflow");
+    BOOST_CHECK_EQUAL(r.tip_height, r.rejected_height - 1);
+
+    {
+        LOCK(cs_main);
+        const CBlockIndex* tip = m_node.chainman->m_blockman.LookupBlockIndex(r.tip_hash);
+        BOOST_REQUIRE(tip != nullptr);
+        // The last header kept is close to the limit, and is the best header.
+        BOOST_CHECK(tip->nChainWork > (arith_uint256(1) << 255));
+        BOOST_CHECK(pindexBestHeader == tip);
+        // Only the one header chain is stored: genesis up to the tip.
+        BOOST_CHECK_EQUAL(m_node.chainman->m_blockman.m_block_index.size(), size_t(r.tip_height + 1));
+    }
+
+    // Offered again, it is refused for the same reason, not as a known failed header.
+    const BranchResult again = OfferBranch(*m_node.chainman, params, r.tip_hash, 1, /*version=*/2, /*spacing=*/1);
+    BOOST_CHECK_EQUAL(again.rejected_height, r.rejected_height);
+    BOOST_CHECK_EQUAL(again.reject_reason, "chainwork-overflow");
+}
+
+namespace {
+
+struct MainnetBasicSetup : public BasicTestingSetup {
+    MainnetBasicSetup() : BasicTestingSetup{CBaseChainParams::MAIN} {}
+};
+
+// pindexBestHeader is set while building or loading an index.
+// Put them back when the test's own index goes away.
+struct SavedBestPointers {
+    CBlockIndex* const best_header{WITH_LOCK(cs_main, return pindexBestHeader)};
+    ~SavedBestPointers()
+    {
+        LOCK(cs_main);
+        pindexBestHeader = best_header;
+    }
+};
+
+} // namespace
+
+// A block index stored by an earlier version can hold a header chain whose
+// work wrapped past 2^256. Loading leaves those entries, and everything built
+// on them, out of the index. A wrapped entry with block data stops the load.
+BOOST_FIXTURE_TEST_CASE(overflowed_header_chain_left_out_at_load, MainnetBasicSetup)
+{
+    const CChainParams& params = Params();
+    SavedBestPointers saved;
+    CBlockTreeDB block_tree(1 << 20, /*fMemory=*/true);
+    CBlockTreeDB block_tree_with_data(1 << 20, /*fMemory=*/true);
+    const auto load = [&](BlockManager& blockman, CBlockTreeDB& tree) EXCLUSIVE_LOCKS_REQUIRED(cs_main) {
+        pindexBestHeader = nullptr;
+        std::set<CBlockIndex*, CBlockIndexWorkComparator> candidates;
+        return blockman.LoadBlockIndex(params.GetConsensus(), tree, candidates);
+    };
+
+    std::vector<uint256> kept;
+    std::vector<uint256> wrapped;
+    {
+        // Build the index the way an earlier version stored it: AddToBlockIndex
+        // sums the work without the check.
+        BlockManager writer;
+        LOCK(cs_main);
+        pindexBestHeader = nullptr;
+        std::vector<CBlockHeader> headers{params.GenesisBlock().GetBlockHeader()};
+        for (const CBlockHeader& h : MainnetHeaders1To10()) headers.push_back(h);
+        for (const CBlockHeader& h : headers) kept.push_back(writer.AddToBlockIndex(h)->GetBlockHash());
+
+        CBlockIndex* prev = writer.LookupBlockIndex(kept.back());
+        while (wrapped.size() < 5) {
+            CBlockHeader header;
+            header.nVersion = 2;
+            header.hashPrevBlock = prev->GetBlockHash();
+            header.nTime = prev->nTime + 1;
+            header.hashMerkleRoot = ArithToUint256(arith_uint256(prev->nHeight + 1));
+            header.nBits = GetNextWorkRequired(prev, &header, params.GetConsensus());
+            CBlockIndex* pindex = writer.AddToBlockIndex(header);
+            BOOST_REQUIRE(pindex->nHeight < 1000);
+            if (!wrapped.empty() || pindex->nChainWork < prev->nChainWork) {
+                wrapped.push_back(pindex->GetBlockHash());
+            } else {
+                kept.push_back(pindex->GetBlockHash());
+            }
+            prev = pindex;
+        }
+
+        std::vector<const CBlockIndex*> entries;
+        for (const auto& entry : writer.m_block_index) entries.push_back(entry.second);
+        BOOST_REQUIRE(block_tree.WriteBatchSync({}, 0, entries));
+
+        // The second copy has block data on the first wrapped entry.
+        writer.LookupBlockIndex(wrapped.front())->nTx = 1;
+        BOOST_REQUIRE(block_tree_with_data.WriteBatchSync({}, 0, entries));
+    }
+
+    {
+        BlockManager reader;
+        LOCK(cs_main);
+        BOOST_REQUIRE(load(reader, block_tree));
+        BOOST_CHECK_EQUAL(reader.m_block_index.size(), kept.size());
+        for (const uint256& hash : kept) BOOST_CHECK(reader.LookupBlockIndex(hash) != nullptr);
+        for (const uint256& hash : wrapped) BOOST_CHECK(reader.LookupBlockIndex(hash) == nullptr);
+        // The best header is the last entry below the wrap.
+        BOOST_CHECK(pindexBestHeader == reader.LookupBlockIndex(kept.back()));
+        BOOST_CHECK(pindexBestHeader->nChainWork > (arith_uint256(1) << 255));
+    }
+
+    // The same chain with block data on a wrapped entry is not loaded.
+    {
+        BlockManager reader;
+        LOCK(cs_main);
+        BOOST_CHECK(!load(reader, block_tree_with_data));
+    }
 }
 
 BOOST_AUTO_TEST_SUITE_END()
