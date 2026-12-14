@@ -130,8 +130,8 @@ public:
         consensus.vDeployments[Consensus::DEPLOYMENT_TAPROOT].nTimeout = Consensus::BIP9Deployment::NO_TIMEOUT;
         consensus.vDeployments[Consensus::DEPLOYMENT_TAPROOT].min_activation_height = 0; // No activation delay
 
-        consensus.nMinimumChainWork = uint256S("0x0000000000000000000000000000000000000000000000002d1b2ee9b71878c9");
-        consensus.defaultAssumeValid = uint256S("0x28a1837b52679c93a13c10788ec40262f92d43dbd21257189cc4d245acdd7092");  // 6570000
+        consensus.nMinimumChainWork = uint256S("0x0000000000000000000000000000000000000000000000002ec3f884a3de712b");
+        consensus.defaultAssumeValid = uint256S("0x192913fc4a74cd792964bd866b338b678583cb7a7047bb8d70c02bf09616cefa");  // 6730000
 
         /**
          * The message start string is designed to be unlikely to occur in normal data.
@@ -362,6 +362,7 @@ public:
                 {6615559, uint256S("0x2d1552e4d824426741c067e93856837cb08493a09ba2726cc147cbe6a70cb026")},
                 {6655879, uint256S("0x9ba38031cbf00c192bf955d1dcd02333856198121a64f7ed3a8e487ed99f64f8")},
                 {6696199, uint256S("0x92a3d72edec0e797db1a6d0b444e7d32ee2df587d941b4f05e35033f9ad270a2")},
+                {6730000, uint256S("0x192913fc4a74cd792964bd866b338b678583cb7a7047bb8d70c02bf09616cefa")},
             }
         };
 
@@ -370,10 +371,10 @@ public:
         };
 
         chainTxData = ChainTxData{
-            // Data from RPC: getchaintxstats 4096 28a1837b52679c93a13c10788ec40262f92d43dbd21257189cc4d245acdd7092
-            /* nTime    */ 1787088804,
-            /* nTxCount */ 16718925,
-            /* dTxRate  */ 0.03396971364955075,
+            // Data from RPC: getchaintxstats 4096 192913fc4a74cd792964bd866b338b678583cb7a7047bb8d70c02bf09616cefa
+            /* nTime    */ 1796758368,
+            /* nTxCount */ 17041240,
+            /* dTxRate  */ 0.03018051071323745,
         };
     }
 };
