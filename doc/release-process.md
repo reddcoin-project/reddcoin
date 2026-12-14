@@ -15,6 +15,75 @@ Release Process
 * Update [bips.md](bips.md) to account for changes since the last release (don't forget to bump the version number on the first line).
 * Update version in `configure.ac` (don't forget to set `CLIENT_VERSION_RC` to `0`).
 * Write release notes (see "Write the release notes" below).
+* Refresh the checkpoints and chain data (see the next section).
+
+### Refresh the checkpoints and chain data
+
+Do this for every release, including a build release such as 4.22.9.7, on
+develop and on the release line. The checkpoint map is Reddcoin's only limit
+on how deep a reorganisation can go: a node refuses any branch that leaves the
+main chain below its last checkpoint. Every entry is also checked by hash
+during header sync, so a wrong entry stops new nodes from syncing.
+
+1. **Run two nodes.** Use at least two separately synced mainnet nodes of the
+   current release, for example a long-running node and one freshly synced
+   from genesis. Use only nodes of a release that follows the chain the
+   network is on. A node of an earlier release may be on an abandoned branch.
+2. **Get the new entries and the chain data** with
+   [`check-checkpoints.py`](/contrib/devtools/check-checkpoints.py). Only
+   develop has the script, but it reads `src/chainparams.cpp` from any git
+   ref, so run it from a develop checkout for both lines.
+
+   ```sh
+   contrib/devtools/check-checkpoints.py \
+       --cli "src/reddcoin-cli -datadir=<node 1>" \
+       --cli "src/reddcoin-cli -datadir=<node 2>" \
+       --new spacing:40320 --new <near-tip height> --chaindata <near-tip height>
+   ```
+
+   - **New checkpoints.** `--new spacing:40320` lists one entry every 40,320
+     blocks (28 days) after the last checkpoint. Also add one entry near the
+     tip, which becomes the new last checkpoint.
+   - **Depth.** Each new entry must be at least `--min-depth` blocks (5,000 by
+     default) behind every node's tip, and the script refuses one that is
+     not. For the near-tip entry, take the next 40,320 spacing height if it
+     is deep enough. Otherwise use a height off the spacing, and say why in
+     the pull request.
+   - **Agreement.** The script prints an entry only when every node returns
+     the same hash.
+   - **Chain data.** `--chaindata <height>` prints `nMinimumChainWork`,
+     `defaultAssumeValid` and `chainTxData` for that block. Use the near-tip
+     checkpoint, so that all three match the new last checkpoint.
+3. **Check each new hash against a public block explorer** that follows the
+   current release.
+4. **Paste the output into `src/chainparams.cpp`** on both lines. The entries
+   and the chain data are the same on each line.
+5. **Check both lines against both nodes:**
+
+   ```sh
+   contrib/devtools/check-checkpoints.py \
+       --cli "src/reddcoin-cli -datadir=<node 1>" \
+       --cli "src/reddcoin-cli -datadir=<node 2>" \
+       --ref <develop branch> --ref <release line branch>
+   ```
+
+   It must end with `all checks passed`. It checks that:
+   - every checkpoint matches on every node;
+   - the heights are strictly ascending;
+   - `defaultAssumeValid` is on every node's active chain;
+   - `nMinimumChainWork` is not above any node's tip.
+6. **Run the unit tests** on both lines, including `checkpoint_header_tests`.
+   Among other things, its `checkpoint_maps_match_genesis` case checks that
+   every network's map is ascending.
+7. **Watch the staker's sync gate.** The staker waits until
+   `GuessVerificationProgress`, which is based on `chainTxData`, reaches
+   0.9996 (see `src/miner.cpp`). Refreshing `chainTxData` moves the point at
+   which a syncing node starts to stake, so mention a refresh in the pull
+   request.
+8. **Say what changed in the release notes:** the new last checkpoint, and
+   that the release refuses any branch that leaves the main chain below it.
+
+For an example, see RED-229, which did this for 4.22.9.7.
 
 ### Before every major release
 
@@ -54,11 +123,8 @@ future reweighting must keep newer versions comparing greater than older ones.
 
 * Update hardcoded [seeds](/contrib/seeds/README.md), see [this pull request](https://github.com/bitcoin/bitcoin/pull/7415) for an example.
 * Update [`src/chainparams.cpp`](/src/chainparams.cpp) m_assumed_blockchain_size and m_assumed_chain_state_size with the current size plus some overhead (see [this](#how-to-calculate-assumed-blockchain-and-chain-state-size) for information on how to calculate them).
-* Update [`src/chainparams.cpp`](/src/chainparams.cpp) chainTxData with statistics about the transaction count and rate. Use the output of the `getchaintxstats` RPC, see
-  [this pull request](https://github.com/bitcoin/bitcoin/pull/20263) for an example. Reviewers can verify the results by running `getchaintxstats <window_block_count> <window_final_block_hash>` with the `window_block_count` and `window_final_block_hash` from your output.
-* Update `src/chainparams.cpp` nMinimumChainWork and defaultAssumeValid (and the block height comment) with information from the `getblockheader` (and `getblockhash`) RPCs.
-  - The selected value must not be orphaned so it may be useful to set the value two blocks back from the tip.
-  - Testnet should be set some tens of thousands back from the tip due to reorgs there.
+* Update the checkpoints, chainTxData, nMinimumChainWork and defaultAssumeValid in [`src/chainparams.cpp`](/src/chainparams.cpp), as in "Refresh the checkpoints and chain data" above.
+  - For testnet, run the same script with `--chain test`, and pick heights some tens of thousands of blocks back from the tip, because testnet reorganises more often.
   - This update should be reviewed with a reindex-chainstate with assumevalid=0 to catch any defect
      that causes rejection of blocks in the past history.
 - Clear the release notes and move them to the wiki (see "Write the release notes" below).
