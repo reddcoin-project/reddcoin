@@ -37,7 +37,10 @@ export PACKAGES="clang-18 llvm-18 llvm libc++-18-dev libc++abi-18-dev libclang-r
 # depends has no CPPFLAGS override, so both ride on CXX, as -stdlib does.
 # Bumping boost (RED-81) makes both unnecessary.
 export TSAN_CXX="clang++-18 -stdlib=libc++ -D_LIBCPP_ENABLE_CXX17_REMOVED_UNARY_BINARY_FUNCTION -Wno-error=enum-constexpr-conversion"
-export DEP_OPTS="CC=clang-18 CXX='${TSAN_CXX}'"
+# NO_QT=1: this task builds --with-gui=no, so the Qt packages are dead weight.
+# They also fail on ubuntu:24.04: xcb_proto 1.10's install byte-compiles with
+# the imp module, which Python 3.12 removed.
+export DEP_OPTS="NO_QT=1 CC=clang-18 CXX='${TSAN_CXX}'"
 export GOAL="install"
 # Don't build with -Werror. clang enables -Wsuggest-override, and the depends
 # boost 1.71 headers reach the compile through the plain -I depends include
