@@ -439,7 +439,7 @@ BOOST_FIXTURE_TEST_CASE(overflowed_header_chain_left_out_at_load, MainnetBasicSe
         }
 
         std::vector<const CBlockIndex*> entries;
-        for (const auto& [hash, pindex] : writer.m_block_index) entries.push_back(pindex);
+        for (const auto& entry : writer.m_block_index) entries.push_back(entry.second);
         BOOST_REQUIRE(block_tree.WriteBatchSync({}, 0, entries));
 
         // The second copy has block data on the first wrapped entry.
