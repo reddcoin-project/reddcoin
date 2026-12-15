@@ -109,8 +109,11 @@ void WalletInit::AddWalletOptions(ArgsManager& argsman) const
     argsman.AddHiddenArgs({"-zapwallettxes"});
     argsman.AddArg("-guiwalletnotices", "Leave the notices about a wallet's seed to the GUI, which shows them itself, instead of giving them as warnings of the load (set by the GUI)", ArgsManager::ALLOW_BOOL | ArgsManager::DEBUG_ONLY, OptionsCategory::WALLET_DEBUG_TEST);
     // No longer read: still accepted, so that a node with one of them in its
-    // configuration starts, and warned about in ParameterInteraction.
-    argsman.AddHiddenArgs(IGNORED_SEED_OPTIONS);
+    // configuration starts, and warned about in ParameterInteraction. Their
+    // values are a seed or a phrase: SENSITIVE keeps them out of the log.
+    for (const std::string& option : IGNORED_SEED_OPTIONS) {
+        argsman.AddArg(option, "", ArgsManager::ALLOW_ANY | ArgsManager::SENSITIVE, OptionsCategory::HIDDEN);
+    }
 }
 
 bool WalletInit::ParameterInteraction() const

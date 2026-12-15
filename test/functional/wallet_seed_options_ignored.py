@@ -7,11 +7,17 @@
 None of them is read: walletload_tests shows that a new mnemonic wallet gets
 its seed from its own phrase with them set. A node started with them starts
 and warns about each one, in its log and on standard error, and a node
-started without them does not.
+started without them does not. Their values, a seed and a phrase, never reach
+the log, whether given on the command line or in the configuration file.
 """
+
+import os
 
 from test_framework.test_framework import BitcoinTestFramework
 
+SEED_HEX = "aa" * 64
+PHRASE = " ".join(["abandon"] * 23 + ["art"])
+MNEMONIC_SALT = "a passphrase"
 WARNING = "Warning: %s is no longer used and is ignored. A new wallet gets its seed from its own mnemonic phrase."
 
 
@@ -26,9 +32,10 @@ class SeedOptionsIgnoredTest(BitcoinTestFramework):
     def run_test(self):
         node = self.nodes[0]
         self.log.info("A node started with the options starts and warns about each")
-        options = ["-hdseed=" + "aa" * 64, "-mnemonic=" + " ".join(["abandon"] * 23 + ["art"]), "-mnemonicpassphrase=a passphrase"]
+        options = ["-hdseed=" + SEED_HEX, "-mnemonic=" + PHRASE, "-mnemonicpassphrase=" + MNEMONIC_SALT]
         warnings = [WARNING % o for o in ("-hdseed", "-mnemonic", "-mnemonicpassphrase")]
-        with node.assert_debug_log(warnings):
+        masked = ["Command-line arg: %s=****" % o for o in ("hdseed", "mnemonic", "mnemonicpassphrase")]
+        with node.assert_debug_log(warnings + masked, unexpected_msgs=[SEED_HEX, PHRASE, MNEMONIC_SALT]):
             self.restart_node(0, self.extra_args[0] + options)
         node.getblockcount()
 
@@ -38,6 +45,20 @@ class SeedOptionsIgnoredTest(BitcoinTestFramework):
         self.log.info("Without the options there is no warning")
         with node.assert_debug_log([], unexpected_msgs=["is no longer used and is ignored"]):
             self.start_node(0)
+
+        self.log.info("Given in the configuration file, their values are not logged either")
+        self.stop_node(0)
+        conf = os.path.join(node.datadir, "reddcoin.conf")
+        with open(conf, "r", encoding="utf8") as f:
+            conf_before = f.read()
+        with open(conf, "a", encoding="utf8") as f:
+            f.write("hdseed=%s\nmnemonic=%s\nmnemonicpassphrase=%s\n" % (SEED_HEX, PHRASE, MNEMONIC_SALT))
+        masked = ["Config file arg: [regtest] %s=****" % o for o in ("hdseed", "mnemonic", "mnemonicpassphrase")]
+        with node.assert_debug_log(masked, unexpected_msgs=[SEED_HEX, PHRASE, MNEMONIC_SALT]):
+            self.start_node(0)
+        self.stop_node(0, expected_stderr=os.linesep.join(warnings))
+        with open(conf, "w", encoding="utf8") as f:
+            f.write(conf_before)
 
 
 if __name__ == '__main__':

@@ -34,12 +34,9 @@ void DummyWalletInit::AddWalletOptions(ArgsManager& argsman) const
         "-discardfee=<amt>",
         "-fallbackfee=<amt>",
         "-guiwalletnotices",
-        "-hdseed=<seed>",
         "-keypool=<n>",
         "-maxapsfee=<n>",
         "-maxtxfee=<amt>",
-        "-mnemonic=<mnemonic>",
-        "-mnemonicpassphrase=<passphrase>",
         "-mintxfee=<amt>",
         "-paytxfee=<amt>",
         "-rescan",
@@ -63,6 +60,11 @@ void DummyWalletInit::AddWalletOptions(ArgsManager& argsman) const
         "-walletrejectlongchains",
         "-unsafesqlitesync",
     });
+    // Ignored by the wallet too, but their values are a seed or a phrase:
+    // SENSITIVE keeps them out of the log.
+    for (const char* option : {"-hdseed", "-mnemonic", "-mnemonicpassphrase"}) {
+        argsman.AddArg(option, "", ArgsManager::ALLOW_ANY | ArgsManager::SENSITIVE, OptionsCategory::HIDDEN);
+    }
 }
 
 const WalletInitInterface& g_wallet_init_interface = DummyWalletInit();
