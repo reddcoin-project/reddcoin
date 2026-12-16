@@ -1301,6 +1301,42 @@ bool CWallet::AbandonTransaction(WalletBatch& batch, const uint256& hashTx)
         return false;
     }
 
+    // Check the transactions this would abandon before changing any of them. A
+    // spend of an unconfirmed transaction cannot be confirmed or in the mempool,
+    // unless the wallet's record of a transaction is stale: one it reset to
+    // unconfirmed at load, because the block it recorded is not in the active
+    // chain, while the same txid is in a block the wallet did not rescan.
+    // Abandoning then would be wrong, so leave everything as it is. A rescan
+    // from below that block repairs the record.
+    todo.insert(hashTx);
+    while (!todo.empty()) {
+        const uint256 now = *todo.begin();
+        todo.erase(now);
+        done.insert(now);
+        auto it = mapWallet.find(now);
+        assert(it != mapWallet.end());
+        const CWalletTx& wtx = it->second;
+        const int currentconfirm = wtx.GetDepthInMainChain();
+        if (currentconfirm > 0) {
+            WalletLogPrintf("Not abandoning %s: wallet transaction %s, which spends it, is confirmed. The wallet's record of %s is out of date; restart with -rescan to repair it.\n",
+                            hashTx.ToString(), now.ToString(), hashTx.ToString());
+            return false;
+        }
+        if (currentconfirm == 0 && !wtx.isAbandoned() && wtx.InMempool()) {
+            WalletLogPrintf("Not abandoning %s: wallet transaction %s, which spends it, is in the mempool.\n",
+                            hashTx.ToString(), now.ToString());
+            return false;
+        }
+        if (currentconfirm == 0 && !wtx.isAbandoned()) {
+            for (auto iter = mapTxSpends.lower_bound(COutPoint(now, 0)); iter != mapTxSpends.end() && iter->first.hash == now; ++iter) {
+                if (!done.count(iter->second)) {
+                    todo.insert(iter->second);
+                }
+            }
+        }
+    }
+
+    done.clear();
     todo.insert(hashTx);
 
     while (!todo.empty()) {
@@ -1311,7 +1347,7 @@ bool CWallet::AbandonTransaction(WalletBatch& batch, const uint256& hashTx)
         assert(it != mapWallet.end());
         CWalletTx& wtx = it->second;
         int currentconfirm = wtx.GetDepthInMainChain();
-        // If the orig tx was not in block, none of its spends can be
+        // Checked above: none of the transactions reached here is confirmed
         assert(currentconfirm <= 0);
         // if (currentconfirm < 0) {Tx and spends are already conflicted, no need to abandon}
         if (currentconfirm == 0 && !wtx.isAbandoned()) {
