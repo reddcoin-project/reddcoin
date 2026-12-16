@@ -223,6 +223,10 @@ public:
     //! Send init warning.
     virtual void initWarning(const bilingual_str& message) = 0;
 
+    //! Send a warning that does not wait to be acknowledged: a notification in
+    //! the GUI rather than a dialog. Safe to send from a notification thread.
+    virtual void showWarning(const bilingual_str& message) = 0;
+
     //! Send init error.
     virtual void initError(const bilingual_str& message) = 0;
 
