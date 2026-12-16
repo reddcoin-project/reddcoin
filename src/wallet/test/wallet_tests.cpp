@@ -1359,6 +1359,73 @@ BOOST_FIXTURE_TEST_CASE(stake_candidates_searched_without_wallet_lock, TestChain
 //! loaded: from the height the wallet file holds, whatever block the wallet
 //! saw last, and not from the time its keys were made, which for a restored
 //! wallet is the time of the restore.
+//! A coinstake the wallet holds as unconfirmed while a wallet transaction that
+//! spends it is confirmed. LoadToWallet() leaves a coinstake like that when the
+//! block it recorded is not in the active chain but the same txid is in one the
+//! wallet did not rescan. The start-up sweep used to hand it to
+//! AbandonTransaction(), which aborted on its confirmed spend. Both must now
+//! leave it alone, while still abandoning a coinstake that really is orphaned.
+BOOST_FIXTURE_TEST_CASE(orphaned_coinstake_sweep_skips_confirmed_spend, TestChain100Setup)
+{
+    std::shared_ptr<CWallet> wallet = std::make_shared<CWallet>(m_node.chain.get(), "", CreateMockWalletDatabase());
+    wallet->LoadWallet();
+    auto spk_man = wallet->GetOrCreateLegacyScriptPubKeyMan();
+    const CBlockIndex* tip = WITH_LOCK(cs_main, return m_node.chainman->ActiveChain().Tip());
+    {
+        LOCK2(wallet->cs_wallet, spk_man->cs_KeyStore);
+        BOOST_CHECK(spk_man->AddKeyPubKey(coinbaseKey, coinbaseKey.GetPubKey()));
+        wallet->SetLastBlockProcessed(tip->nHeight, tip->GetBlockHash());
+    }
+    const CScript ours = GetScriptForDestination(PKHash(coinbaseKey.GetPubKey()));
+
+    const auto make_coinstake = [&] {
+        CMutableTransaction tx;
+        tx.vin.emplace_back(COutPoint(GetRandHash(), 0));
+        tx.vout.emplace_back(0, CScript()); // empty first output marks a coinstake
+        tx.vout.emplace_back(100 * COIN, ours);
+        const CTransactionRef ref = MakeTransactionRef(tx);
+        BOOST_REQUIRE(ref->IsCoinStake());
+        return ref;
+    };
+    const auto make_spend = [&](const CTransactionRef& from) {
+        CMutableTransaction tx;
+        tx.vin.emplace_back(COutPoint(from->GetHash(), 1));
+        tx.vout.emplace_back(100 * COIN - 1000, ours);
+        return MakeTransactionRef(tx);
+    };
+    const auto wtx = [&](const CTransactionRef& tx) {
+        LOCK(wallet->cs_wallet);
+        return wallet->GetWalletTx(tx->GetHash());
+    };
+
+    // Stale record: the coinstake is unconfirmed, its spend confirmed in the tip.
+    const CTransactionRef stale = make_coinstake();
+    wallet->AddToWallet(stale, {CWalletTx::Status::UNCONFIRMED, /* height */ 0, /* hash */ {}, /* index */ 0});
+    const CTransactionRef stale_spend = make_spend(stale);
+    wallet->AddToWallet(stale_spend, {CWalletTx::Status::CONFIRMED, tip->nHeight, tip->GetBlockHash(), /* index */ 2});
+
+    // Really orphaned: the coinstake and its spend are both unconfirmed.
+    const CTransactionRef orphan = make_coinstake();
+    wallet->AddToWallet(orphan, {CWalletTx::Status::UNCONFIRMED, /* height */ 0, /* hash */ {}, /* index */ 0});
+    const CTransactionRef orphan_spend = make_spend(orphan);
+    wallet->AddToWallet(orphan_spend, {CWalletTx::Status::UNCONFIRMED, /* height */ 0, /* hash */ {}, /* index */ 0});
+
+    {
+        ASSERT_DEBUG_LOG("The wallet's record of " + stale->GetHash().ToString() + " is out of date");
+        wallet->AbandonOrphanedCoinstakes();
+    }
+
+    BOOST_CHECK(!wtx(stale)->isAbandoned());
+    BOOST_CHECK(wtx(stale_spend)->isConfirmed());
+    BOOST_CHECK_EQUAL(WITH_LOCK(wallet->cs_wallet, return wtx(stale_spend)->GetDepthInMainChain()), 1);
+    BOOST_CHECK(wtx(orphan)->isAbandoned());
+    BOOST_CHECK(wtx(orphan_spend)->isAbandoned());
+
+    // Asked directly, as the abandontransaction RPC does, it refuses too.
+    BOOST_CHECK(!wallet->AbandonTransaction(stale->GetHash()));
+    BOOST_CHECK(!wtx(stale)->isAbandoned());
+}
+
 BOOST_FIXTURE_TEST_CASE(restore_scan_owed_at_load, TestChain100Setup)
 {
     const auto load = [&] {
