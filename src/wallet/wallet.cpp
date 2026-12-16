@@ -1318,12 +1318,12 @@ bool CWallet::AbandonTransaction(WalletBatch& batch, const uint256& hashTx)
         const CWalletTx& wtx = it->second;
         const int currentconfirm = wtx.GetDepthInMainChain();
         if (currentconfirm > 0) {
-            WalletLogPrintf("Not abandoning %s: wallet transaction %s, which spends it, is confirmed. The wallet's record of %s is out of date; restart with -rescan to repair it.\n",
+            WalletLogPrintf("Not abandoning %s: wallet transaction %s, which depends on it, is confirmed. The wallet's record of %s is out of date; restart with -rescan to repair it.\n",
                             hashTx.ToString(), now.ToString(), hashTx.ToString());
             return false;
         }
         if (currentconfirm == 0 && !wtx.isAbandoned() && wtx.InMempool()) {
-            WalletLogPrintf("Not abandoning %s: wallet transaction %s, which spends it, is in the mempool.\n",
+            WalletLogPrintf("Not abandoning %s: wallet transaction %s, which depends on it, is in the mempool.\n",
                             hashTx.ToString(), now.ToString());
             return false;
         }
@@ -2050,8 +2050,10 @@ void CWallet::ReacceptWalletTransactions()
     if (!to_abandon.empty()) {
         WalletBatch batch(GetDatabase());
         for (const uint256& wtxid : to_abandon) {
-            LogPrintf("Abandoning wtx %s\n", wtxid.ToString());
-            AbandonTransaction(batch, wtxid);
+            // AbandonTransaction() logs why when it refuses.
+            if (AbandonTransaction(batch, wtxid)) {
+                LogPrintf("Abandoned wtx %s\n", wtxid.ToString());
+            }
         }
     }
 
