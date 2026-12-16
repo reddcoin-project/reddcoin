@@ -1119,4 +1119,12 @@ bool VerifyHashTarget(CChainState* active_chainstate, CBlockIndex* pindexPrev, c
  *  Returns false if a block could not be invalidated. */
 bool InvalidateListedBlocks(CChainState& chainstate, const std::set<uint256>& hashes) LOCKS_EXCLUDED(cs_main);
 
+/** Remove from the coin database the coinbase outputs of stale blocks that the
+ *  node still has on disk, from consensus.PoSCoinbaseDisconnectHeight up.
+ *  Disconnecting a proof-of-stake block used to leave its coinbase outputs in
+ *  place, so a node's coins depended on which stale blocks it had connected.
+ *  A coinbase that a stale block shares with the active block at the same
+ *  height is kept. Returns the number of outputs removed. */
+int RemoveStaleCoinbaseOutputs(CChainState& chainstate, const Consensus::Params& consensus) LOCKS_EXCLUDED(cs_main);
+
 #endif // BITCOIN_VALIDATION_H

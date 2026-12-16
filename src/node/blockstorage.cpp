@@ -539,6 +539,9 @@ void ThreadImport(ChainstateManager& chainman, std::vector<fs::path> vImportFile
                 StartShutdown();
                 return;
             }
+            // Earlier versions left the coinbase outputs of disconnected
+            // proof-of-stake blocks in the coin database.
+            RemoveStaleCoinbaseOutputs(*chainstate, Params().GetConsensus());
         }
 
         // scan for better chains in the block chain database, that are not yet connected in the active best chain

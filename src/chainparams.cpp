@@ -90,6 +90,10 @@ public:
         consensus.InvalidBlocks = {
             uint256S("0xba9bf1fc6282738d745ac5ed199e9fbb45b3e03d316e959f4413d983a115b3c4"), // 6728799
         };
+        consensus.InvalidCoinbaseTxids = {
+            uint256S("0x14ce02d561741970c5d1f0106695d2131bac1c0dcc6f5128053a31dbf1fdda8c"), // coinbase of 6728799
+        };
+        consensus.PoSCoinbaseDisconnectHeight = 5558400; // heightincb activation
         consensus.MinBIP9WarningHeight = 5572800; // heightincb/cltv activation (5558400) + nMinerConfirmationWindow (14400)
         consensus.devScript = { CScript() << ParseHex("03c8fc5c87f00bcc32b5ce5c036957f8befeff05bf4d88d2dcde720249f78d9313") << OP_CHECKSIG };
 
@@ -409,6 +413,7 @@ public:
         consensus.POSVHeight = 1440;
         consensus.BIP66Height = 2189; // 84c24e7ec0023d9cf2ba50366f2a1806c30e7256606aaeb31ebd17a4c0a82e9b
         consensus.DonationHeight = 13260; // 7e62ee9c868aa8414909dff2c68d5f9a137d9eb8e9b93c28511cbf8a5cac7280
+        consensus.PoSCoinbaseDisconnectHeight = 491904; // heightincb activation
         consensus.MinBIP9WarningHeight = 493920; // heightincb/cltv/csv/segwit activation (491904) + nMinerConfirmationWindow (2016)
         consensus.devScript = { CScript() << ParseHex("03d4b22ae69b0ff7554f4c343cd213d00fd5131466cc21d8ebfab97c52ec9a00c9") << OP_CHECKSIG, // Correct dev address
                                 CScript() << ParseHex("03081542439583f7632ce9ff7c8851b0e9f56d0a6db9a13645ce102a8809287d4f") << OP_CHECKSIG };
@@ -677,6 +682,7 @@ public:
         consensus.POSVHeight = 90;      // Activate at PoS transition (nLastPowHeight + 1), matching mainnet/testnet pattern
         consensus.BIP66Height = 500;    // Strict DER encoding; above test cache height (200) to avoid breaking hand-crafted blocks
         consensus.DonationHeight = 500; // Dev fund 92%/8% split validation; miner already produces this for all PoS blocks
+        consensus.PoSCoinbaseDisconnectHeight = 0; // the miner puts the height in every coinbase
         consensus.MinBIP9WarningHeight = 0; // regtest: allow BIP9 warnings at any height (ComputeBlockVersion check prevents false positives for known deployments)
 
         /* pow specific */

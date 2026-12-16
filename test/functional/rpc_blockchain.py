@@ -279,13 +279,13 @@ class BlockchainTest(BitcoinTestFramework):
         node.invalidateblock(b1hash)
 
         res2 = node.gettxoutsetinfo()
-        # ReddCoin: After invalidation, 111 zero-value PoS coinbase outputs
-        # persist in the UTXO set (one per PoS block, heights 90-200).
-        assert_equal(res2['transactions'], 111)
+        # The coinbase of every disconnected block is undone, proof-of-stake
+        # blocks included, so nothing is left above the genesis block.
+        assert_equal(res2['transactions'], 0)
         assert_equal(res2['total_amount'], Decimal('0'))
         assert_equal(res2['height'], 0)
-        assert_equal(res2['txouts'], 111)
-        assert_equal(res2['bogosize'], 5550)
+        assert_equal(res2['txouts'], 0)
+        assert_equal(res2['bogosize'], 0)
         assert_equal(res2['bestblock'], node.getblockhash(0))
         assert_equal(len(res2['hash_serialized_2']), 64)
 

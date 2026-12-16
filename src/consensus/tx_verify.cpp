@@ -181,6 +181,13 @@ bool Consensus::CheckTxInputs(const CTransaction& tx, TxValidationState& state, 
         const Coin& coin = inputs.AccessCoin(prevout);
         assert(!coin.IsSpent());
 
+        // The coinbase of an invalid-listed block is not part of the chain, but
+        // a node that connected that block may still hold its outputs.
+        if (coin.IsCoinBase() && params.InvalidCoinbaseTxids.count(prevout.hash)) {
+            return state.Invalid(TxValidationResult::TX_CONSENSUS, "bad-txns-spends-invalid-coinbase",
+                strprintf("input %s:%u is the coinbase of an invalid block", prevout.hash.ToString(), prevout.n));
+        }
+
         // If prev is coinbase, check that it's matured
         if ((coin.IsCoinBase() || coin.IsCoinStake()) && nSpendHeight - coin.nHeight < params.GetCoinbaseMaturity()) {
             return state.Invalid(TxValidationResult::TX_PREMATURE_SPEND, "bad-txns-premature-spend-of-coinbase/coinstake",

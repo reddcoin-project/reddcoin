@@ -3,8 +3,11 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <chainparams.h>
+#include <coins.h>
 #include <consensus/merkle.h>
+#include <consensus/tx_verify.h>
 #include <consensus/validation.h>
+#include <node/blockstorage.h>
 #include <core_io.h>
 #include <net.h>
 #include <uint256.h>
@@ -316,5 +319,126 @@ BOOST_FIXTURE_TEST_CASE(invalidate_listed_blocks, TestChain100Setup)
     BOOST_CHECK(main->GetConsensus().InvalidBlocks.count(uint256S("0xba9bf1fc6282738d745ac5ed199e9fbb45b3e03d316e959f4413d983a115b3c4")));
     BOOST_CHECK(CreateChainParams(*m_node.args, CBaseChainParams::REGTEST)->GetConsensus().InvalidBlocks.empty());
 }
+
+// No transaction may spend the coinbase of a block listed as invalid, even on
+// a node that still holds its outputs.
+BOOST_AUTO_TEST_CASE(spend_invalid_coinbase)
+{
+    // This suite runs on mainnet parameters; start from regtest, which lists
+    // no invalid coinbase.
+    const auto regtest = CreateChainParams(*m_node.args, CBaseChainParams::REGTEST);
+    Consensus::Params consensus{regtest->GetConsensus()};
+    const uint256 listed{uint256S("0x14ce02d561741970c5d1f0106695d2131bac1c0dcc6f5128053a31dbf1fdda8c")};
+    const CScript script{CScript() << OP_TRUE};
+    const int height{1000};
+
+    CCoinsView base;
+    CCoinsViewCache view(&base);
+    view.AddCoin(COutPoint(listed, 1), Coin(CTxOut(1000 * COIN, script), height, /*fCoinBaseIn=*/true, /*fCoinStakeIn=*/false, /*nTimeIn=*/0), false);
+
+    CMutableTransaction spend;
+    spend.vin.emplace_back(COutPoint(listed, 1));
+    spend.vout.emplace_back(999 * COIN, script);
+    const CTransaction tx{spend};
+    const int spend_height{height + 1000};
+
+    CAmount fee;
+    TxValidationState state;
+    BOOST_CHECK(Consensus::CheckTxInputs(tx, state, view, spend_height, fee, consensus));
+
+    consensus.InvalidCoinbaseTxids = {listed};
+    state = TxValidationState{};
+    BOOST_CHECK(!Consensus::CheckTxInputs(tx, state, view, spend_height, fee, consensus));
+    BOOST_CHECK_EQUAL(state.GetRejectReason(), "bad-txns-spends-invalid-coinbase");
+
+    // Mainnet lists the coinbase of its invalid block; the other networks list
+    // none. Each network removes proof-of-stake coinbases on disconnect from the
+    // height at which coinbases carry their height.
+    const auto main = CreateChainParams(*m_node.args, CBaseChainParams::MAIN);
+    BOOST_CHECK_EQUAL(main->GetConsensus().InvalidCoinbaseTxids.size(), 1U);
+    BOOST_CHECK(main->GetConsensus().InvalidCoinbaseTxids.count(listed));
+    BOOST_CHECK_EQUAL(main->GetConsensus().PoSCoinbaseDisconnectHeight, 5558400);
+    const auto test = CreateChainParams(*m_node.args, CBaseChainParams::TESTNET);
+    BOOST_CHECK(test->GetConsensus().InvalidCoinbaseTxids.empty());
+    BOOST_CHECK_EQUAL(test->GetConsensus().PoSCoinbaseDisconnectHeight, 491904);
+    BOOST_CHECK(regtest->GetConsensus().InvalidCoinbaseTxids.empty());
+    BOOST_CHECK_EQUAL(regtest->GetConsensus().PoSCoinbaseDisconnectHeight, 0);
+}
+
+#ifdef ENABLE_WALLET
+// Disconnecting a proof-of-stake block removes the outputs of its coinbase.
+// The clean-up run at start-up removes the ones an earlier version left behind,
+// and keeps the coinbase of the active chain.
+BOOST_FIXTURE_TEST_CASE(disconnect_pos_coinbase_outputs, TestChain100Setup)
+{
+    CChainState& chainstate = m_node.chainman->ActiveChainstate();
+    const Consensus::Params& consensus = Params().GetConsensus();
+
+    CBlockIndex* stale = WITH_LOCK(cs_main, return chainstate.m_chain.Tip());
+    CBlock stale_block;
+    BOOST_REQUIRE(ReadBlockFromDisk(stale_block, stale, consensus));
+    BOOST_REQUIRE(stale_block.IsProofOfStake());
+    BOOST_REQUIRE(stale->nHeight >= consensus.PoSCoinbaseDisconnectHeight);
+    const CTransactionRef coinbase = stale_block.vtx[0];
+    BOOST_REQUIRE(!coinbase->vout.empty());
+
+    auto held = [&](const CTransaction& tx) {
+        LOCK(cs_main);
+        size_t count{0};
+        for (uint32_t n = 0; n < tx.vout.size(); ++n) {
+            if (chainstate.CoinsTip().HaveCoin(COutPoint(tx.GetHash(), n))) ++count;
+        }
+        return count;
+    };
+    BOOST_CHECK_EQUAL(held(*coinbase), coinbase->vout.size());
+
+    BlockValidationState state;
+    BOOST_REQUIRE(chainstate.InvalidateBlock(state, stale));
+    BOOST_CHECK_EQUAL(held(*coinbase), 0U);
+
+    // What an earlier version left behind: the stale coinbase outputs.
+    auto leave_behind = [&] {
+        LOCK(cs_main);
+        for (uint32_t n = 0; n < coinbase->vout.size(); ++n) {
+            chainstate.CoinsTip().AddCoin(COutPoint(coinbase->GetHash(), n),
+                Coin(coinbase->vout[n], stale->nHeight, /*fCoinBaseIn=*/true, /*fCoinStakeIn=*/false, coinbase->nTime), false);
+        }
+    };
+
+    // The stale block is above the tip, as on a node that has not yet moved
+    // past the height of a block it left: the clean-up still removes them.
+    leave_behind();
+    BOOST_CHECK_EQUAL(held(*coinbase), coinbase->vout.size());
+    BOOST_CHECK_EQUAL(RemoveStaleCoinbaseOutputs(chainstate, consensus), static_cast<int>(coinbase->vout.size()));
+    BOOST_CHECK_EQUAL(held(*coinbase), 0U);
+
+    // The active chain grows past the stale block with a coinbase of its own.
+    SetMockTime(GetTime() + 600);
+    stakeBlocks(2);
+    CBlock active_block;
+    {
+        LOCK(cs_main);
+        BOOST_REQUIRE(chainstate.m_chain.Height() > stale->nHeight);
+        BOOST_REQUIRE(ReadBlockFromDisk(active_block, chainstate.m_chain[stale->nHeight], consensus));
+    }
+    const CTransactionRef active_coinbase = active_block.vtx[0];
+    BOOST_REQUIRE(active_coinbase->GetHash() != coinbase->GetHash());
+    BOOST_CHECK_EQUAL(held(*active_coinbase), active_coinbase->vout.size());
+
+    // A node that never kept the stale outputs has nothing to clean up.
+    BOOST_CHECK_EQUAL(RemoveStaleCoinbaseOutputs(chainstate, consensus), 0);
+
+    // Below the tip, next to the active block at the same height.
+    leave_behind();
+    BOOST_CHECK_EQUAL(held(*coinbase), coinbase->vout.size());
+
+    BOOST_CHECK_EQUAL(RemoveStaleCoinbaseOutputs(chainstate, consensus), static_cast<int>(coinbase->vout.size()));
+    BOOST_CHECK_EQUAL(held(*coinbase), 0U);
+    BOOST_CHECK_EQUAL(held(*active_coinbase), active_coinbase->vout.size());
+
+    // Every start runs it again and finds nothing more.
+    BOOST_CHECK_EQUAL(RemoveStaleCoinbaseOutputs(chainstate, consensus), 0);
+}
+#endif // ENABLE_WALLET
 
 BOOST_AUTO_TEST_SUITE_END()
