@@ -6,7 +6,8 @@ Reddcoin Core version 4.22.9.8 is now available from:
 [https://download.reddcoin.com/bin/reddcoin-core-4.22.9.8/](https://download.reddcoin.com/bin/reddcoin-core-4.22.9.8/)
 
 This release is 4.22.9.7 with one fix: a wallet that stopped at startup
-with an assertion failure in `wallet/wallet.cpp` opens again. The
+with an assertion failure in `wallet/wallet.cpp` opens again, and tells
+you how to correct the record that caused it. The
 problem has been there since 4.22.9.6. **Install this release instead
 of 4.22.9.7.** Coming from 4.22.9.6 or older, read the upgrade notes
 below: everything 4.22.9.7 changed is included, and **for stakers the
@@ -95,13 +96,19 @@ Wallet
   naming the transaction. The `abandontransaction` RPC uses the same
   check, and refuses such a transaction instead of stopping the node.
 
+- **The wallet tells you when its record is out of date.** At startup,
+  or when the wallet is loaded, a wallet holding such a record shows a
+  warning naming the wallet and the number of staking rewards affected,
+  and asks you to restart with `-rescan`. In `reddcoin-qt` it is a
+  dialog; `reddcoind` writes it to `debug.log`.
+
 - **To correct the out-of-date record**, start once with `-rescan`, or
   add `rescan=1` to `reddcoin.conf` for one start and remove it
   afterwards. Until then the wallet shows that staking reward as
-  unconfirmed, the `debug.log` line repeats at every start, and if only
-  part of the reward was spent since, the rest is missing from the
-  balance and does not stake. The rescan restores it. It reads the
-  chain from the wallet's first key, so it takes a while.
+  unconfirmed, the warning repeats at every start, and if only part of
+  the reward was spent since, the rest is missing from the balance and
+  does not stake. The rescan restores it. It reads the chain from the
+  wallet's first key, so it takes a while.
 
 4.22.9.8 change log
 ===============
@@ -112,6 +119,7 @@ A detailed list of changes in this version follows. To keep the list to a manage
  - #95693a730 wallet: do not abandon a coinstake whose spend is confirmed (John Nash)
  - #d3da19249 wallet: keep the abandon log format string on one line (John Nash)
  - #ca06796da wallet: test that a blocked abandon changes nothing, log abandons that happen (John Nash)
+ - #ff06f95c3 wallet: tell the user to rescan when a coinstake record is out of date (John Nash)
 
 Credits
 =======
