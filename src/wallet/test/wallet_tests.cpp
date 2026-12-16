@@ -1447,7 +1447,8 @@ BOOST_FIXTURE_TEST_CASE(orphaned_coinstake_sweep_skips_confirmed_spend, TestChai
         ASSERT_DEBUG_LOG("Not abandoning " + split->GetHash().ToString() + ": wallet transaction " + split_confirmed->GetHash().ToString());
         ASSERT_DEBUG_LOG("Not abandoning " + deep->GetHash().ToString() + ": wallet transaction " + deep_grandchild->GetHash().ToString());
         ASSERT_DEBUG_LOG("Not abandoning " + pooled->GetHash().ToString() + ": wallet transaction " + pooled_spend->GetHash().ToString() + ", which depends on it, is in the mempool.");
-        wallet->AbandonOrphanedCoinstakes();
+        // stale, split and deep are out of date; pooled is held up by the mempool.
+        BOOST_CHECK_EQUAL(wallet->AbandonOrphanedCoinstakes(), 3U);
     }
 
     for (const auto& tx : {stale, stale_spend, split, split_unconfirmed, split_confirmed, deep, deep_child, deep_grandchild, pooled, pooled_spend}) {
@@ -1486,6 +1487,29 @@ BOOST_FIXTURE_TEST_CASE(orphaned_coinstake_sweep_skips_confirmed_spend, TestChai
     BOOST_CHECK(!wallet->AbandonTransaction(split->GetHash()));
     BOOST_CHECK(!abandoned(stale));
     BOOST_CHECK(!abandoned(split_unconfirmed));
+
+    // At load the user is told once, naming the wallet and the count, and
+    // pointed at -rescan. ReacceptWalletTransactions(), which refuses the same
+    // coinstakes, adds no second warning.
+    int warnings{0};
+    {
+        DebugLogHelper count_warnings("holds an out-of-date record of", [&](const std::string* s) {
+            if (s) ++warnings;
+            return false;
+        });
+        ASSERT_DEBUG_LOG("Wallet [default wallet] holds an out-of-date record of 3 of its staking rewards. Part of its balance may be missing until it is corrected. Restart Reddcoin Core with -rescan to correct it.");
+        wallet->postInitProcess();
+    }
+    BOOST_CHECK_EQUAL(warnings, 1);
+
+    // Nothing to tell, nothing said.
+    {
+        DebugLogHelper no_warning("holds an out-of-date record of", [](const std::string* s) {
+            BOOST_CHECK_MESSAGE(!s, "a warning was raised for no stale coinstake");
+            return false;
+        });
+        wallet->WarnStaleCoinstakes(0);
+    }
 }
 
 //! A restore scan that did not complete is done when the wallet is next

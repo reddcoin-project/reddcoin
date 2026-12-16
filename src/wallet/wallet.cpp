@@ -1274,6 +1274,45 @@ bool CWallet::AbandonTransaction(const uint256& hashTx)
     return AbandonTransaction(batch, hashTx);
 }
 
+CWallet::AbandonBlocker CWallet::FindAbandonBlocker(const uint256& hashTx, uint256& blocking) const
+{
+    AssertLockHeld(cs_wallet);
+
+    // Walk the transactions AbandonTransaction() would abandon, following the
+    // same rule. A transaction that depends on an unconfirmed one cannot be
+    // confirmed or in the mempool, unless the wallet's record of a transaction
+    // is stale: one it reset to unconfirmed at load, because the block it
+    // recorded is not in the active chain, while the same txid is in a block
+    // the wallet did not rescan. A rescan from below that block repairs it.
+    std::set<uint256> todo{hashTx};
+    std::set<uint256> done;
+    while (!todo.empty()) {
+        const uint256 now = *todo.begin();
+        todo.erase(now);
+        done.insert(now);
+        auto it = mapWallet.find(now);
+        assert(it != mapWallet.end());
+        const CWalletTx& wtx = it->second;
+        const int currentconfirm = wtx.GetDepthInMainChain();
+        if (currentconfirm > 0) {
+            blocking = now;
+            return AbandonBlocker::CONFIRMED;
+        }
+        if (currentconfirm == 0 && !wtx.isAbandoned()) {
+            if (wtx.InMempool()) {
+                blocking = now;
+                return AbandonBlocker::IN_MEMPOOL;
+            }
+            for (auto iter = mapTxSpends.lower_bound(COutPoint(now, 0)); iter != mapTxSpends.end() && iter->first.hash == now; ++iter) {
+                if (!done.count(iter->second)) {
+                    todo.insert(iter->second);
+                }
+            }
+        }
+    }
+    return AbandonBlocker::NONE;
+}
+
 bool CWallet::AbandonTransaction(WalletBatch& batch, const uint256& hashTx)
 {
     AssertLockHeld(cs_wallet);
@@ -1289,42 +1328,20 @@ bool CWallet::AbandonTransaction(WalletBatch& batch, const uint256& hashTx)
         return false;
     }
 
-    // Check the transactions this would abandon before changing any of them. A
-    // spend of an unconfirmed transaction cannot be confirmed or in the mempool,
-    // unless the wallet's record of a transaction is stale: one it reset to
-    // unconfirmed at load, because the block it recorded is not in the active
-    // chain, while the same txid is in a block the wallet did not rescan.
-    // Abandoning then would be wrong, so leave everything as it is. A rescan
-    // from below that block repairs the record.
-    todo.insert(hashTx);
-    while (!todo.empty()) {
-        const uint256 now = *todo.begin();
-        todo.erase(now);
-        done.insert(now);
-        auto it = mapWallet.find(now);
-        assert(it != mapWallet.end());
-        const CWalletTx& wtx = it->second;
-        const int currentconfirm = wtx.GetDepthInMainChain();
-        if (currentconfirm > 0) {
-            WalletLogPrintf("Not abandoning %s: wallet transaction %s, which depends on it, is confirmed. The wallet's record of %s is out of date; restart with -rescan to repair it.\n",
-                            hashTx.ToString(), now.ToString(), hashTx.ToString());
-            return false;
-        }
-        if (currentconfirm == 0 && !wtx.isAbandoned() && wtx.InMempool()) {
-            WalletLogPrintf("Not abandoning %s: wallet transaction %s, which depends on it, is in the mempool.\n",
-                            hashTx.ToString(), now.ToString());
-            return false;
-        }
-        if (currentconfirm == 0 && !wtx.isAbandoned()) {
-            for (auto iter = mapTxSpends.lower_bound(COutPoint(now, 0)); iter != mapTxSpends.end() && iter->first.hash == now; ++iter) {
-                if (!done.count(iter->second)) {
-                    todo.insert(iter->second);
-                }
-            }
-        }
+    uint256 blocking;
+    switch (FindAbandonBlocker(hashTx, blocking)) {
+    case AbandonBlocker::NONE:
+        break;
+    case AbandonBlocker::CONFIRMED:
+        WalletLogPrintf("Not abandoning %s: wallet transaction %s, which depends on it, is confirmed. The wallet's record of %s is out of date; restart with -rescan to repair it.\n",
+                        hashTx.ToString(), blocking.ToString(), hashTx.ToString());
+        return false;
+    case AbandonBlocker::IN_MEMPOOL:
+        WalletLogPrintf("Not abandoning %s: wallet transaction %s, which depends on it, is in the mempool.\n",
+                        hashTx.ToString(), blocking.ToString());
+        return false;
     }
 
-    done.clear();
     todo.insert(hashTx);
 
     while (!todo.empty()) {
@@ -2083,7 +2100,7 @@ void CWallet::AbandonPendingOrphanedCoinstakes()
     }
 }
 
-void CWallet::AbandonOrphanedCoinstakes()
+size_t CWallet::AbandonOrphanedCoinstakes()
 {
     LOCK(cs_wallet);
 
@@ -2099,15 +2116,31 @@ void CWallet::AbandonOrphanedCoinstakes()
             orphaned.push_back(wtxid);
         }
     }
-    if (orphaned.empty()) return;
+    if (orphaned.empty()) return 0;
 
+    size_t stale{0};
     WalletBatch batch(GetDatabase());
     for (const uint256& wtxid : orphaned) {
         LogPrint(BCLog::STAKE, "Abandoning coinstake wtx %s\n", wtxid.ToString());
         if (!AbandonTransaction(batch, wtxid)) {
             LogPrint(BCLog::STAKE, "Failed to abandon coinstake tx %s\n", wtxid.ToString());
+            uint256 blocking;
+            if (FindAbandonBlocker(wtxid, blocking) == AbandonBlocker::CONFIRMED) ++stale;
         }
     }
+    return stale;
+}
+
+void CWallet::WarnStaleCoinstakes(size_t count)
+{
+    // The warning is a modal dialog in the GUI, and the thread that raises it
+    // waits until the user closes it, so it must not hold the wallet lock,
+    // which the GUI takes too.
+    AssertLockNotHeld(cs_wallet);
+    if (count == 0) return;
+
+    chain().initWarning(strprintf(_("Wallet %s holds an out-of-date record of %u of its staking rewards. Part of its balance may be missing until it is corrected. Restart Reddcoin Core with -rescan to correct it."),
+                                  GetDisplayName(), count));
 }
 
 bool CWalletTx::SubmitMemoryPoolAndRelay(std::string& err_string, bool relay)
@@ -3464,22 +3497,28 @@ bool CWallet::UpgradeWallet(int version, bilingual_str& error)
 
 void CWallet::postInitProcess()
 {
-    LOCK(cs_wallet);
+    size_t stale_coinstakes{0};
+    {
+        LOCK(cs_wallet);
 
-    // Return the inputs of any coinstake this wallet loaded already orphaned, so
-    // the staker can spend them again. While we are running, blockDisconnected()
-    // abandons them as the disconnect arrives; this covers a wallet that was
-    // offline across the reorg. LoadToWallet() has already reset such a coinstake
-    // to UNCONFIRMED by resolving its recorded block against the active chain, so
-    // it is at depth zero here for the sweep to find.
-    AbandonOrphanedCoinstakes();
+        // Return the inputs of any coinstake this wallet loaded already orphaned, so
+        // the staker can spend them again. While we are running, blockDisconnected()
+        // abandons them as the disconnect arrives; this covers a wallet that was
+        // offline across the reorg. LoadToWallet() has already reset such a coinstake
+        // to UNCONFIRMED by resolving its recorded block against the active chain, so
+        // it is at depth zero here for the sweep to find.
+        stale_coinstakes = AbandonOrphanedCoinstakes();
 
-    // Add wallet transactions that aren't already in a block to mempool
-    // Do this here as mempool requires genesis block to be loaded
-    ReacceptWalletTransactions();
+        // Add wallet transactions that aren't already in a block to mempool
+        // Do this here as mempool requires genesis block to be loaded
+        ReacceptWalletTransactions();
 
-    // Update wallet transactions with current mempool transactions.
-    chain().requestMempoolTransactions(*this);
+        // Update wallet transactions with current mempool transactions.
+        chain().requestMempoolTransactions(*this);
+    }
+
+    // Outside the wallet lock: see WarnStaleCoinstakes().
+    WarnStaleCoinstakes(stale_coinstakes);
 }
 
 bool CWallet::BackupWallet(const std::string& strDest) const
