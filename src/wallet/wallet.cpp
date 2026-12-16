@@ -1306,8 +1306,7 @@ bool CWallet::AbandonTransaction(WalletBatch& batch, const uint256& hashTx)
         const CWalletTx& wtx = it->second;
         const int currentconfirm = wtx.GetDepthInMainChain();
         if (currentconfirm > 0) {
-            WalletLogPrintf("Not abandoning %s: wallet transaction %s, which spends it, is confirmed. "
-                            "The wallet's record of %s is out of date; restart with -rescan to repair it.\n",
+            WalletLogPrintf("Not abandoning %s: wallet transaction %s, which spends it, is confirmed. The wallet's record of %s is out of date; restart with -rescan to repair it.\n",
                             hashTx.ToString(), now.ToString(), hashTx.ToString());
             return false;
         }
