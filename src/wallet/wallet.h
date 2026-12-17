@@ -706,7 +706,7 @@ public:
     void transactionAddedToMempool(const CTransactionRef& tx, uint64_t mempool_sequence) override;
     void blockConnected(const CBlock& block, int height) override;
     void blockDisconnected(const CBlock& block, int height) override;
-    void updatedBlockTip() override;
+    void updatedBlockTip() override EXCLUSIVE_LOCKS_REQUIRED(!cs_wallet);
     int64_t RescanFromTime(int64_t startTime, const WalletRescanReserver& reserver, bool update);
 
     struct ScanResult {
@@ -1044,6 +1044,14 @@ public:
      * involve a log write and flush. */
     bool AbandonTransaction(WalletBatch& batch, const uint256& hashTx) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
 
+    //! What keeps AbandonTransaction() from abandoning a transaction at depth
+    //! zero: one of the transactions it would abandon with it is confirmed, or
+    //! in the mempool. CONFIRMED means the wallet's record of the transaction is
+    //! out of date.
+    enum class AbandonBlocker { NONE, CONFIRMED, IN_MEMPOOL };
+    //! The first blocker found, and in `blocking` the transaction that is one.
+    AbandonBlocker FindAbandonBlocker(const uint256& hashTx, uint256& blocking) const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+
     /** Mark a transaction as replaced by another transaction (e.g., BIP 125). */
     bool MarkReplaced(const uint256& originalHash, const uint256& newHash);
 
@@ -1095,8 +1103,17 @@ public:
     /* Sweep the whole wallet for orphaned coinstakes, returning their inputs to
      * the wallet. Coinstakes left behind by a reorg are normally abandoned as
      * the disconnect arrives, in blockDisconnected(); this covers the ones a
-     * wallet loads already orphaned, having been offline across the reorg. */
-    void AbandonOrphanedCoinstakes();
+     * wallet loads already orphaned, having been offline across the reorg.
+     * Returns the number of coinstakes left alone because a transaction that
+     * depends on them is confirmed: their record is out of date. */
+    size_t AbandonOrphanedCoinstakes();
+
+    /* Tell the user that `count` coinstakes have an out-of-date record, and
+     * that restarting with -rescan corrects it. Nothing if `count` is zero.
+     * wait: a warning the user has to acknowledge, a dialog in the GUI, which
+     * holds up the calling thread until then; otherwise one that does not
+     * wait, a notification in the GUI. */
+    void WarnStaleCoinstakes(size_t count, bool wait) EXCLUSIVE_LOCKS_REQUIRED(!cs_wallet);
 
     /**
      * Blocks until the wallet state is up-to-date to /at least/ the current

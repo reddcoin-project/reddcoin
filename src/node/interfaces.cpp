@@ -708,6 +708,10 @@ public:
     int64_t getAdjustedTime() override { return GetAdjustedTime(); }
     void initMessage(const std::string& message) override { ::uiInterface.InitMessage(message); }
     void initWarning(const bilingual_str& message) override { InitWarning(message); }
+    void showWarning(const bilingual_str& message) override
+    {
+        ::uiInterface.ThreadSafeMessageBox(message, "", CClientUIInterface::MSG_WARNING & ~CClientUIInterface::MODAL);
+    }
     void initError(const bilingual_str& message) override { InitError(message); }
     void showProgress(const std::string& title, int progress, bool resume_possible) override
     {
