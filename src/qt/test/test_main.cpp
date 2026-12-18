@@ -13,6 +13,7 @@
 #include <qt/test/networkupgradestests.h>
 #include <qt/test/upgradeindicatortests.h>
 #include <qt/test/rpcnestedtests.h>
+#include <qt/test/trafficgraphtests.h>
 #include <qt/test/updatedialogtests.h>
 #include <qt/test/uritests.h>
 #include <test/util/setup_common.h>
@@ -97,6 +98,10 @@ int main(int argc, char* argv[])
     }
     UpgradeIndicatorTests upgrade_indicator_tests;
     if (QTest::qExec(&upgrade_indicator_tests) != 0) {
+        fInvalid = true;
+    }
+    TrafficGraphTests traffic_graph_tests;
+    if (QTest::qExec(&traffic_graph_tests) != 0) {
         fInvalid = true;
     }
     UpdateDialogTests update_dialog_tests;
