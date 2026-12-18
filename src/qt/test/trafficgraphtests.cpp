@@ -244,7 +244,9 @@ void TrafficGraphTests::labelsNameTheDayOverSixHours()
     // Midnight of Friday 18 December 2026 in Sydney (+11:00).
     const qint64 sydney = 11 * 3600;
     const qint64 midnight = Utc(2026, 12, 17, 13, 0);
-    const QLocale locale = QLocale::system();
+    // No default locale is set, so this is the system locale that
+    // QDateTime::toString uses.
+    const QLocale locale;
     QCOMPARE(TrafficGraph::Label(midnight, sydney, 360), QStringLiteral("00:00"));
     QCOMPARE(TrafficGraph::Label(midnight, sydney, 361), QString(locale.dayName(5, QLocale::ShortFormat) + QStringLiteral(" 00:00")));
     QCOMPARE(TrafficGraph::Label(midnight - 3600 * 1000, sydney, 1440), QString(locale.dayName(4, QLocale::ShortFormat) + QStringLiteral(" 23:00")));
