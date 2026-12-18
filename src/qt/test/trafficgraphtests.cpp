@@ -246,8 +246,8 @@ void TrafficGraphTests::labelsNameTheDayOverSixHours()
     const qint64 midnight = Utc(2026, 12, 17, 13, 0);
     const QLocale locale = QLocale::system();
     QCOMPARE(TrafficGraph::Label(midnight, sydney, 360), QStringLiteral("00:00"));
-    QCOMPARE(TrafficGraph::Label(midnight, sydney, 361), locale.dayName(5, QLocale::ShortFormat) + QStringLiteral(" 00:00"));
-    QCOMPARE(TrafficGraph::Label(midnight - 3600 * 1000, sydney, 1440), locale.dayName(4, QLocale::ShortFormat) + QStringLiteral(" 23:00"));
+    QCOMPARE(TrafficGraph::Label(midnight, sydney, 361), QString(locale.dayName(5, QLocale::ShortFormat) + QStringLiteral(" 00:00")));
+    QCOMPARE(TrafficGraph::Label(midnight - 3600 * 1000, sydney, 1440), QString(locale.dayName(4, QLocale::ShortFormat) + QStringLiteral(" 23:00")));
     QCOMPARE(TrafficGraph::Label(midnight, 0, 30), QStringLiteral("13:00"));
 }
 
