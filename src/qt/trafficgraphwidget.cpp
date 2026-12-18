@@ -18,13 +18,67 @@
 #include <algorithm>
 #include <cmath>
 
-#define DESIRED_SAMPLES         800
-
 #define XMARGIN                 10
 #define YMARGIN                 10
 
-namespace {
-/** Format a rate given in kB/s with a unit that suits its size. */
+namespace TrafficGraph {
+float TimeToX(qint64 time_ms, qint64 now_ms, int range_mins, int left, int width)
+{
+    const float right = static_cast<float>(left + width);
+    if (range_mins <= 0) return right;
+    const qint64 range_ms = qint64{range_mins} * 60 * 1000;
+    return right - static_cast<float>(width) * static_cast<float>(now_ms - time_ms) / static_cast<float>(range_ms);
+}
+
+qint64 GridIntervalSecs(int range_mins)
+{
+    if (range_mins <= 15) return 1 * 60;
+    if (range_mins <= 60) return 5 * 60;
+    if (range_mins <= 180) return 10 * 60;
+    if (range_mins <= 360) return 30 * 60;
+    return 60 * 60;
+}
+
+std::vector<GridLine> GridLines(qint64 now_ms, qint64 utc_offset_secs, int range_mins, int left, int width, int label_width)
+{
+    std::vector<GridLine> lines;
+    if (range_mins <= 0 || width <= 0) return lines;
+
+    const qint64 interval = GridIntervalSecs(range_mins);
+    // Work in local seconds, so a timezone that is not a whole number of
+    // hours from UTC still gets lines on the hour.
+    const qint64 local_now = now_ms / 1000 + utc_offset_secs;
+    const qint64 first_local = local_now - (local_now % interval);
+
+    // Label only every label_step-th line, so labels never overlap. Lines
+    // are picked by their time, not their position, so a label stays on its
+    // line as the graph scrolls.
+    const double line_spacing = static_cast<double>(width) * interval / (qint64{range_mins} * 60);
+    const qint64 label_step = std::max<qint64>(1, static_cast<qint64>(std::ceil((label_width + 10) / line_spacing)));
+
+    for (qint64 local_t = first_local; ; local_t -= interval) {
+        const qint64 t_ms = (local_t - utc_offset_secs) * 1000;
+        const int x = static_cast<int>(std::lround(TimeToX(t_ms, now_ms, range_mins, left, width)));
+        if (x < left) break;
+        lines.push_back({t_ms, x, (local_t / interval) % label_step == 0});
+    }
+    return lines;
+}
+
+QString Label(qint64 time_ms, qint64 utc_offset_secs, int range_mins)
+{
+    // Ranges over 6 hours can cross midnight: name the day.
+    const QString format = range_mins > 360 ? QStringLiteral("ddd hh:mm") : QStringLiteral("hh:mm");
+    return QDateTime::fromMSecsSinceEpoch(time_ms, Qt::OffsetFromUTC, static_cast<int>(utc_offset_secs)).toString(format);
+}
+
+float Rate(quint64 bytes, qint64 elapsed_ms)
+{
+    if (elapsed_ms <= 0) return 0.0f;
+    // bytes per millisecond is kB/s
+    return static_cast<float>(bytes) / static_cast<float>(elapsed_ms);
+}
+
 QString FormatRate(float kilobytes_per_sec)
 {
     if (kilobytes_per_sec >= 1000.0f) {
@@ -35,12 +89,39 @@ QString FormatRate(float kilobytes_per_sec)
     }
     return TrafficGraphWidget::tr("%1 B/s").arg(kilobytes_per_sec * 1000.0f);
 }
-} // namespace
+
+void TrimSamples(QQueue<float>& in, QQueue<float>& out, QQueue<qint64>& times, qint64 now_ms, int range_mins)
+{
+    const qint64 range_ms = qint64{range_mins} * 60 * 1000;
+    while (times.size() > 1 &&
+           (times.size() > MAX_SAMPLES + 1 || now_ms - times.at(times.size() - 2) > range_ms)) {
+        if (!in.empty()) in.pop_back();
+        if (!out.empty()) out.pop_back();
+        times.pop_back();
+    }
+}
+
+float MaxRate(const QQueue<float>& in, const QQueue<float>& out)
+{
+    float max = 0.0f;
+    for (const float f : in) max = std::max(max, f);
+    for (const float f : out) max = std::max(max, f);
+    return max;
+}
+
+int ScrollIntervalMs(int range_mins, int width)
+{
+    const qint64 range_ms = qint64{std::max(1, range_mins)} * 60 * 1000;
+    // One repaint per pixel of movement, but no more than 20 a second.
+    return static_cast<int>(std::max<qint64>(50, range_ms / std::max(1, width)));
+}
+} // namespace TrafficGraph
 
 TrafficGraphWidget::TrafficGraphWidget(QWidget *parent) :
     QWidget(parent),
     timer(nullptr),
     scrollTimer(nullptr),
+    clock([] { return QDateTime::currentMSecsSinceEpoch(); }),
     fMax(0.0f),
     nMins(0),
     vSamplesIn(),
@@ -59,18 +140,10 @@ TrafficGraphWidget::TrafficGraphWidget(QWidget *parent) :
     sampleClock.start();
 }
 
-int TrafficGraphWidget::scrollIntervalMs() const
-{
-    const int w = std::max(1, width() - XMARGIN * 2);
-    const qint64 range_ms = qint64{std::max(1, nMins)} * 60 * 1000;
-    // One repaint per pixel of movement, but no more than 20 a second.
-    return static_cast<int>(std::max<qint64>(50, range_ms / w));
-}
-
 void TrafficGraphWidget::showEvent(QShowEvent *event)
 {
     QWidget::showEvent(event);
-    scrollTimer->start(scrollIntervalMs());
+    scrollTimer->start(TrafficGraph::ScrollIntervalMs(nMins, width() - XMARGIN * 2));
 }
 
 void TrafficGraphWidget::hideEvent(QHideEvent *event)
@@ -97,11 +170,7 @@ int TrafficGraphWidget::getGraphRangeMins() const
 
 float TrafficGraphWidget::timeToX(qint64 time_ms) const
 {
-    const int w = width() - XMARGIN * 2;
-    const float right = XMARGIN + w;
-    if (nMins <= 0) return right;
-    const qint64 range_ms = qint64{nMins} * 60 * 1000;
-    return right - static_cast<float>(w) * static_cast<float>(nAnchorMs - time_ms) / static_cast<float>(range_ms);
+    return TrafficGraph::TimeToX(time_ms, nAnchorMs, nMins, XMARGIN, width() - XMARGIN * 2);
 }
 
 void TrafficGraphWidget::paintPath(QPainterPath &path, const QQueue<float> &samples) const
@@ -126,9 +195,11 @@ void TrafficGraphWidget::paintPath(QPainterPath &path, const QQueue<float> &samp
 
 void TrafficGraphWidget::paintEvent(QPaintEvent *)
 {
-    nAnchorMs = QDateTime::currentMSecsSinceEpoch();
+    // The right edge of the graph is now, so the time lines and the traffic
+    // scroll together as the scroll timer repaints.
+    nAnchorMs = clock();
     // The width or the range may have changed since the last paint.
-    const int scroll_ms = scrollIntervalMs();
+    const int scroll_ms = TrafficGraph::ScrollIntervalMs(nMins, width() - XMARGIN * 2);
     if (scrollTimer->isActive() && scrollTimer->interval() != scroll_ms) {
         scrollTimer->setInterval(scroll_ms);
     }
@@ -152,7 +223,7 @@ void TrafficGraphWidget::paintEvent(QPaintEvent *)
 
         // draw lines
         painter.setPen(axisCol);
-        painter.drawText(XMARGIN, YMARGIN + h - h * val / fMax-yMarginText, FormatRate(val));
+        painter.drawText(XMARGIN, YMARGIN + h - h * val / fMax-yMarginText, TrafficGraph::FormatRate(val));
         for(float y = val; y < fMax; y += val) {
             int yy = YMARGIN + h - h * y / fMax;
             painter.drawLine(XMARGIN, yy, width() - XMARGIN, yy);
@@ -162,7 +233,7 @@ void TrafficGraphWidget::paintEvent(QPaintEvent *)
             axisCol = axisCol.darker();
             val = pow(10.0f, base - 1);
             painter.setPen(axisCol);
-            painter.drawText(XMARGIN, YMARGIN + h - h * val / fMax-yMarginText, FormatRate(val));
+            painter.drawText(XMARGIN, YMARGIN + h - h * val / fMax-yMarginText, TrafficGraph::FormatRate(val));
             int count = 1;
             for(float y = val; y < fMax; y += val, count++) {
                 // don't overwrite lines drawn above
@@ -195,47 +266,17 @@ void TrafficGraphWidget::paintEvent(QPaintEvent *)
     painter.setPen(gridCol);
     painter.drawLine(XMARGIN, YMARGIN + h, width() - XMARGIN, YMARGIN + h);
 
-    if (nMins <= 0 || w <= 0) return;
-
-    // Spacing of the time lines, in seconds
-    qint64 interval;
-    if (nMins <= 15) interval = 1 * 60;
-    else if (nMins <= 60) interval = 5 * 60;
-    else if (nMins <= 180) interval = 10 * 60;
-    else if (nMins <= 360) interval = 30 * 60;
-    else interval = 60 * 60;
-
-    // nAnchorMs (the right edge) is now, so the time lines and the traffic
-    // scroll together as the scroll timer repaints.
-    const QDateTime anchor = QDateTime::fromMSecsSinceEpoch(nAnchorMs);
-    // Align the lines to local wall-clock time, so a timezone that is not
-    // a whole number of hours from UTC still gets lines on the hour.
-    const qint64 utc_offset = anchor.offsetFromUtc();
-    const qint64 local_anchor = nAnchorMs / 1000 + utc_offset;
-    const qint64 first_local = local_anchor - (local_anchor % interval);
-
-    // Ranges over 6 hours can cross midnight: name the day in each label.
-    const QString label_format = nMins > 360 ? QStringLiteral("ddd hh:mm") : QStringLiteral("hh:mm");
-    // Label only every label_step-th line, so labels never overlap. Lines
-    // are labelled by their time, not their position, so a label stays on
-    // its line as the graph scrolls.
+    const qint64 utc_offset = QDateTime::fromMSecsSinceEpoch(nAnchorMs).offsetFromUtc();
     const QFontMetrics fm(font());
-    const int label_width = GUIUtil::TextWidth(fm, anchor.toString(label_format));
-    const float line_spacing = static_cast<float>(w) * interval / (qint64{nMins} * 60);
-    const qint64 label_step = std::max<qint64>(1, static_cast<qint64>(std::ceil((label_width + 10) / line_spacing)));
-
-    for (qint64 local_t = first_local; ; local_t -= interval) {
-        const qint64 t_ms = (local_t - utc_offset) * 1000;
-        const int x = static_cast<int>(std::lround(timeToX(t_ms)));
-        if (x < XMARGIN) break;
-
+    const int label_width = GUIUtil::TextWidth(fm, TrafficGraph::Label(nAnchorMs, utc_offset, nMins));
+    for (const TrafficGraph::GridLine& line : TrafficGraph::GridLines(nAnchorMs, utc_offset, nMins, XMARGIN, w, label_width)) {
         painter.setPen(gridCol);
-        painter.drawLine(x, YMARGIN, x, YMARGIN + h);
+        painter.drawLine(line.x, YMARGIN, line.x, YMARGIN + h);
 
-        if ((local_t / interval) % label_step == 0) {
-            const QString label = QDateTime::fromMSecsSinceEpoch(t_ms).toString(label_format);
+        if (line.labelled) {
+            const QString label = TrafficGraph::Label(line.time_ms, utc_offset, nMins);
             const int tw = GUIUtil::TextWidth(fm, label);
-            const int lx = std::clamp(x - tw / 2, XMARGIN, std::max(XMARGIN, width() - XMARGIN - tw));
+            const int lx = std::clamp(line.x - tw / 2, XMARGIN, std::max(XMARGIN, width() - XMARGIN - tw));
             painter.setPen(Qt::white);
             painter.drawText(lx, YMARGIN + h - yMarginText, label);
         }
@@ -248,46 +289,35 @@ void TrafficGraphWidget::updateRates()
 
     // Divide by the time that really passed: the timer can fire late, and
     // after a GUI stall one sample covers many intervals.
-    const qint64 elapsed_ms = sampleClock.restart();
+    recordTotals(clientModel->node().getTotalBytesRecv(), clientModel->node().getTotalBytesSent(),
+                 sampleClock.restart(), clock());
+}
+
+void TrafficGraphWidget::recordTotals(quint64 bytes_in, quint64 bytes_out, qint64 elapsed_ms, qint64 now_ms)
+{
+    // The bytes carry over to the next sample if no time passed.
     if (elapsed_ms <= 0) return;
+    addSample(TrafficGraph::Rate(bytes_in - nLastBytesIn, elapsed_ms),
+              TrafficGraph::Rate(bytes_out - nLastBytesOut, elapsed_ms),
+              now_ms);
+    nLastBytesIn = bytes_in;
+    nLastBytesOut = bytes_out;
+}
 
-    quint64 bytesIn = clientModel->node().getTotalBytesRecv(),
-            bytesOut = clientModel->node().getTotalBytesSent();
-    // bytes per millisecond is kB/s
-    float in_rate_kilobytes_per_sec = static_cast<float>(bytesIn - nLastBytesIn) / elapsed_ms;
-    float out_rate_kilobytes_per_sec = static_cast<float>(bytesOut - nLastBytesOut) / elapsed_ms;
-    const qint64 now_ms = QDateTime::currentMSecsSinceEpoch();
-    vSamplesIn.push_front(in_rate_kilobytes_per_sec);
-    vSamplesOut.push_front(out_rate_kilobytes_per_sec);
+void TrafficGraphWidget::addSample(float in_rate, float out_rate, qint64 now_ms)
+{
+    vSamplesIn.push_front(in_rate);
+    vSamplesOut.push_front(out_rate);
     vSampleTimes.push_front(now_ms);
-    nLastBytesIn = bytesIn;
-    nLastBytesOut = bytesOut;
-
-    // Drop samples that are off the left edge of the graph. Keep the
-    // first one past it, so the traffic reaches the edge.
-    const qint64 range_ms = qint64{nMins} * 60 * 1000;
-    while (vSampleTimes.size() > 1 &&
-           (vSampleTimes.size() > DESIRED_SAMPLES + 1 || now_ms - vSampleTimes.at(vSampleTimes.size() - 2) > range_ms)) {
-        vSamplesIn.pop_back();
-        vSamplesOut.pop_back();
-        vSampleTimes.pop_back();
-    }
-
-    float tmax = 0.0f;
-    for (const float f : vSamplesIn) {
-        if(f > tmax) tmax = f;
-    }
-    for (const float f : vSamplesOut) {
-        if(f > tmax) tmax = f;
-    }
-    fMax = tmax;
+    TrafficGraph::TrimSamples(vSamplesIn, vSamplesOut, vSampleTimes, now_ms, nMins);
+    fMax = TrafficGraph::MaxRate(vSamplesIn, vSamplesOut);
     update();
 }
 
 void TrafficGraphWidget::setGraphRangeMins(int mins)
 {
     nMins = mins;
-    int msecsPerSample = nMins * 60 * 1000 / DESIRED_SAMPLES;
+    int msecsPerSample = nMins * 60 * 1000 / TrafficGraph::MAX_SAMPLES;
     timer->stop();
     timer->setInterval(msecsPerSample);
 
