@@ -10,6 +10,7 @@ TEST_QT_MOC_CPP = \
   qt/test/moc_networkupgradestests.cpp \
   qt/test/moc_upgradeindicatortests.cpp \
   qt/test/moc_rpcnestedtests.cpp \
+  qt/test/moc_trafficgraphtests.cpp \
   qt/test/moc_uritests.cpp \
   qt/test/moc_updatedialogtests.cpp
 if ENABLE_WALLET
@@ -24,6 +25,7 @@ TEST_QT_H = \
   qt/test/networkupgradestests.h \
   qt/test/upgradeindicatortests.h \
   qt/test/rpcnestedtests.h \
+  qt/test/trafficgraphtests.h \
   qt/test/uritests.h \
   qt/test/updatedialogtests.h \
   qt/test/util.h \
@@ -38,6 +40,7 @@ qt_test_test_reddcoin_qt_SOURCES = \
   qt/test/upgradeindicatortests.cpp \
   qt/test/rpcnestedtests.cpp \
   qt/test/test_main.cpp \
+  qt/test/trafficgraphtests.cpp \
   qt/test/uritests.cpp \
   qt/test/updatedialogtests.cpp \
   qt/test/util.cpp \
