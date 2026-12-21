@@ -28,6 +28,7 @@ private Q_SLOTS:
     void keysNoticeTests();
     void hdAccountsTests();
     void hdAccountsGUITests();
+    void closeStakingWalletsTests();
 };
 
 #endif // BITCOIN_QT_TEST_WALLETTESTS_H
