@@ -50,6 +50,9 @@ class WalletController : public QObject
     Q_OBJECT
 
     void removeAndDeleteWallet(WalletModel* wallet_model);
+    //! Stop the wallet's staking thread, which would otherwise keep a closed
+    //! wallet loaded.
+    void stopStaking(WalletModel* wallet_model);
 
 public:
     WalletController(ClientModel& client_model, const PlatformStyle* platform_style, QObject* parent);
