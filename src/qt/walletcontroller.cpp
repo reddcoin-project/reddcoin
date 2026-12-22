@@ -83,6 +83,19 @@ std::map<std::string, bool> WalletController::listWalletDir() const
     return wallets;
 }
 
+void WalletController::stopStaking(WalletModel* wallet_model)
+{
+    // A staking thread holds its own reference to the wallet and lets go only
+    // when the wallet announces that it is unloading. UnloadWallet() does that,
+    // so the unloadwallet RPC is fine, but closing from the GUI only removes
+    // the wallet from the node and never announces anything. The thread would
+    // keep the closed wallet alive, and staking, until shutdown, and opening
+    // the wallet again would fail because its database is still open. The
+    // wallet's own staking setting is left alone: this stops the thread, it
+    // does not switch staking off for the next time the wallet is opened.
+    m_node.setStakeWallet(wallet_model->wallet().getWalletName(), false);
+}
+
 void WalletController::closeWallet(WalletModel* wallet_model, QWidget* parent)
 {
     QMessageBox box(parent);
@@ -93,7 +106,8 @@ void WalletController::closeWallet(WalletModel* wallet_model, QWidget* parent)
     box.setDefaultButton(QMessageBox::Yes);
     if (box.exec() != QMessageBox::Yes) return;
 
-    // First remove wallet from node.
+    // First stop the wallet's staking thread, then remove the wallet from node.
+    stopStaking(wallet_model);
     wallet_model->wallet().remove();
     // Now release the model.
     removeAndDeleteWallet(wallet_model);
@@ -109,6 +123,7 @@ void WalletController::closeAllWallets(QWidget* parent)
 
     QMutexLocker locker(&m_mutex);
     for (WalletModel* wallet_model : m_wallets) {
+        stopStaking(wallet_model);
         wallet_model->wallet().remove();
         Q_EMIT walletRemoved(wallet_model);
         delete wallet_model;
