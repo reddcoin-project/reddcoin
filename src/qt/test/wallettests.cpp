@@ -34,6 +34,7 @@
 #include <policy/policy.h>
 #include <script/sign.h>
 #include <script/signingprovider.h>
+#include <staker.h>
 #include <test/util/setup_common.h>
 #include <validation.h>
 #include <wallet/coincontrol.h>
@@ -1375,7 +1376,115 @@ bool SkipOnMacMinimalPlatform(const char* test_name)
     return false;
 }
 
+//! Closing a wallet from the GUI must stop its staking thread. The thread holds
+//! its own reference to the wallet and only lets go when the wallet announces
+//! that it is unloading, which the unloadwallet RPC does and a GUI close did
+//! not: the closed wallet stayed loaded and kept staking, and opening it again
+//! failed with "Data file ... is already loaded". Both GUI paths are covered,
+//! File > Close Wallet and File > Close All Wallets.
+void TestCloseStakingWallets(interfaces::Node& node)
+{
+    TestChain100Setup test;
+    node.setContext(&test.m_node);
+    // WalletController lists and watches wallets through the wallet client.
+    std::unique_ptr<interfaces::WalletClient> wallet_client = interfaces::MakeWalletClient(*test.m_node.chain, *test.m_node.args);
+    test.m_node.wallet_client = wallet_client.get();
+
+    // A staker with no connection manager: its threads wait for peers, holding
+    // their wallets, which is all this test needs of them.
+    test.m_node.stakeman = std::make_unique<CStakeman>();
+    CStakeman::Options options;
+    options.chainman = test.m_node.chainman.get();
+    options.mempool = test.m_node.mempool.get();
+    test.m_node.stakeman->Init(options);
+    // Undo everything below however this test ends, so a failed check fails
+    // cleanly. A wallet still in the wallet list would hang the wallet
+    // client's teardown, which waits for a release that only wallets made by
+    // the wallet loader announce. That includes any wallet an earlier test
+    // left loaded, which Close All Wallets below closes when the test passes.
+    struct Cleanup {
+        NodeContext& node;
+        ~Cleanup()
+        {
+            for (const std::shared_ptr<CWallet>& wallet : GetWallets()) {
+                RemoveWallet(wallet, std::nullopt);
+            }
+            node.stakeman.reset();
+            node.wallet_client = nullptr;
+        }
+    } cleanup{test.m_node};
+
+    std::vector<std::shared_ptr<CWallet>> wallets;
+    std::vector<std::weak_ptr<CWallet>> released;
+    for (const std::string name : {"one", "two", "three"}) {
+        auto wallet = std::make_shared<CWallet>(test.m_node.chain.get(), name, CreateMockWalletDatabase());
+        wallet->LoadWallet();
+        {
+            LOCK(wallet->cs_wallet);
+            wallet->SetupLegacyScriptPubKeyMan();
+            // A staking thread reserves a destination for its coinstake as it
+            // starts, and ends at once if the keypool cannot give it one.
+            LegacyScriptPubKeyMan* spk_man = wallet->GetLegacyScriptPubKeyMan();
+            spk_man->SetHDSeed(spk_man->GenerateNewSeed());
+            QVERIFY(spk_man->TopUp());
+            wallet->SetLastBlockProcessed(test.m_node.chainman->ActiveChain().Height(), test.m_node.chainman->ActiveChain().Tip()->GetBlockHash());
+        }
+        wallet->SetEnableStaking(true);
+        AddWallet(wallet);
+        node.setStakeWallet(name, true);
+        released.push_back(wallet);
+        wallets.push_back(std::move(wallet));
+    }
+    // Long enough for a thread that could not start to have ended.
+    QTest::qWait(500);
+    QCOMPARE(test.m_node.stakeman->GetStakingThreadCount(), 3);
+
+    std::unique_ptr<const PlatformStyle> platformStyle(PlatformStyle::instantiate("other"));
+    OptionsModel optionsModel;
+    ClientModel clientModel(node, &optionsModel);
+    {
+        WalletController controller(clientModel, platformStyle.get(), nullptr);
+        // An earlier test can leave a wallet of its own loaded, so count from
+        // what is open now.
+        const size_t open = controller.getOpenWallets().size();
+        QVERIFY(open >= 3);
+
+        // File > Close Wallet on "one".
+        WalletModel* one = nullptr;
+        for (WalletModel* model : controller.getOpenWallets()) {
+            if (model->wallet().getWalletName() == "one") one = model;
+        }
+        QVERIFY(one);
+        QString text;
+        ConfirmMessage(&text);
+        controller.closeWallet(one);
+        QVERIFY(text.contains("close the wallet"));
+        QCOMPARE(controller.getOpenWallets().size(), open - 1);
+        QCOMPARE(test.m_node.stakeman->GetStakingThreadCount(), 2);
+        // Stopping the thread does not switch staking off for the wallet.
+        QVERIFY(wallets[0]->GetEnableStaking());
+        wallets[0].reset();
+        QVERIFY(released[0].expired());
+
+        // File > Close All Wallets on the other two.
+        ConfirmMessage(&text);
+        controller.closeAllWallets();
+        QVERIFY(text.contains("close all wallets"));
+        QCOMPARE(controller.getOpenWallets().size(), size_t{0});
+        QCOMPARE(test.m_node.stakeman->GetStakingThreadCount(), 0);
+        wallets.clear();
+        QVERIFY(released[1].expired());
+        QVERIFY(released[2].expired());
+    }
+}
+
 } // namespace
+
+void WalletTests::closeStakingWalletsTests()
+{
+    if (SkipOnMacMinimalPlatform("closeStakingWalletsTests")) return;
+    TestCloseStakingWallets(m_node);
+}
 
 void WalletTests::walletTests()
 {
