@@ -28,7 +28,7 @@ from test_framework.util import (
     assert_raises_rpc_error,
 )
 
-PASSPHRASE = "the passphrase of the wallet"
+PASSPHRASE = "the passphrase of the wallet"  # nosec B105
 LOCKED = "Please enter the wallet passphrase with walletpassphrase first"
 NOT_BIP44 = "Only a bip44 wallet has an account public key that its addresses derive from. To connect software that needs one, such as a payment gateway, create a bip44 wallet for it"
 
@@ -166,8 +166,6 @@ class WalletHDAccountXpubTest(BitcoinTestFramework):
             assert_equal(restored.getbalance(hd_account=1), 2)
 
     def run_test(self):
-        node = self.nodes[0]
-
         self.log.info("The key of account 0, and the addresses that derive from it")
         wallet = self.create("bip44", wallet_type="bip44", mnemonic_passphrase="extension")
         result = wallet.gethdaccountxpub()
