@@ -304,7 +304,7 @@ void HDAccountsPage::updateButtons()
     const bool bip44{m_model && m_model->wallet().bip44Enabled()};
     m_key_button->setEnabled(usable && selected && bip44);
     m_key_button->setToolTip(bip44 ? tr("The public key of the selected account, for software that watches its addresses and cannot spend, such as a payment gateway")
-                                   : tr("Only a BIP44 wallet has an account public key that its addresses derive from"));
+                                   : tr("Only a BIP44 wallet has an account public key that its addresses derive from. To connect a payment gateway, create a BIP44 wallet for it."));
     m_find_button->setEnabled(usable);
     if (m_model && !m_state.supported) {
         m_intro->setText(tr("HD accounts are available in legacy HD wallets with private keys only. Use a separate wallet to keep funds apart."));

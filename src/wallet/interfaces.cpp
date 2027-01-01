@@ -241,7 +241,7 @@ public:
     {
         const LegacyScriptPubKeyMan* spk_man = m_wallet->IsWalletFlagSet(WALLET_FLAG_DESCRIPTORS) ? nullptr : m_wallet->GetLegacyScriptPubKeyMan();
         if (!spk_man || !spk_man->IsBip44Enabled()) {
-            error = _("Only a BIP44 wallet has an account public key that its addresses derive from.");
+            error = _("Only a BIP44 wallet has an account public key that its addresses derive from. To connect a payment gateway, create a BIP44 wallet for it.");
             return false;
         }
         LOCK(m_wallet->cs_wallet);

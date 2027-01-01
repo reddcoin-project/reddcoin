@@ -5318,7 +5318,7 @@ static RPCHelpMan gethdaccountxpub()
     LOCK(pwallet->cs_wallet);
     // Said before the wallet has to be unlocked, which would not help.
     if (!spk_man.IsBip44Enabled()) {
-        throw JSONRPCError(RPC_WALLET_ERROR, "Only a bip44 wallet has an account public key that its addresses derive from");
+        throw JSONRPCError(RPC_WALLET_ERROR, "Only a bip44 wallet has an account public key that its addresses derive from. To connect software that needs one, such as a payment gateway, create a bip44 wallet for it (createwallet with wallet_type \"bip44\")");
     }
     const uint32_t account{ParseHDAccount(*pwallet, request.params[0]).value_or(0)};
     EnsureWalletIsUnlocked(*pwallet);
