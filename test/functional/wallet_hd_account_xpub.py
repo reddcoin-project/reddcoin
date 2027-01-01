@@ -17,6 +17,8 @@ also while it is locked, and when it is restored from its phrase.
 import hashlib
 import hmac
 import json
+import os
+import re
 
 from test_framework.address import base58_to_byte, key_to_p2pkh
 from test_framework.key import ECPubKey, SECP256K1, SECP256K1_G, SECP256K1_ORDER
@@ -28,7 +30,7 @@ from test_framework.util import (
 
 PASSPHRASE = "the passphrase of the wallet"
 LOCKED = "Please enter the wallet passphrase with walletpassphrase first"
-NOT_BIP44 = "Only a bip44 wallet has an account public key that its addresses derive from"
+NOT_BIP44 = "Only a bip44 wallet has an account public key that its addresses derive from. To connect software that needs one, such as a payment gateway, create a bip44 wallet for it"
 
 
 def child(pubkey, chain_code, index):
@@ -129,6 +131,39 @@ class WalletHDAccountXpubTest(BitcoinTestFramework):
         restored = self.create("restored", wallet_type="bip44", mnemonic=made["mnemonic"])
         self.wait_until(lambda: restored.getwalletinfo()["hd_accounts"] == 1)
         assert_equal(restored.getbalance(hd_account=1), 2)
+
+        for kind in ("bip32", "bip39"):
+            self.test_watched_ahead_hardened(funder, kind)
+
+    def test_watched_ahead_hardened(self, funder, kind):
+        self.log.info("A %s wallet watches as far ahead in its accounts" % kind)
+        node = self.nodes[0]
+        made = node._base_rpc.createwallet(wallet_name="ahead_" + kind, descriptors=False, wallet_type=kind, passphrase=PASSPHRASE)
+        wallet = node.get_wallet_rpc("ahead_" + kind)
+        wallet.walletpassphrase(PASSPHRASE, 600)
+        funder.sendtoaddress(wallet.getnewaddress(), 1)
+        self.generate(1)
+        wallet.newhdaccount("savings")
+        # No public key gives these addresses: they are read from the keys
+        # the wallet holds.
+        dump = os.path.join(self.options.tmpdir, kind + ".dump")
+        wallet.dumpwallet(dump)
+        with open(dump, encoding="utf8") as f:
+            keys = {int(index): key for key, index in re.findall(r"^(\S+) .*hdkeypath=m/1'/0'/(\d+)'", f.read(), re.MULTILINE)}
+        assert_equal(sorted(keys), list(range(1001)))
+        wallet.walletlock()
+        node._base_rpc.createwallet(wallet_name="last_" + kind, descriptors=False, blank=True)
+        last = node.get_wallet_rpc("last_" + kind)
+        last.importprivkey(keys[999], "last", False)
+        address = [a for a in last.getaddressesbylabel("last") if last.validateaddress(a)["isscript"] is False and not last.validateaddress(a)["iswitness"]][0]
+        assert_equal(wallet.getaddressinfo(address)["hdkeypath"], "m/1'/0'/999'")
+        funder.sendtoaddress(address, 2)
+        self.generate(1)
+        assert_equal(wallet.getbalance(hd_account=1), 2)
+        if "mnemonic" in made:
+            restored = self.create("restored_" + kind, wallet_type=kind, mnemonic=made["mnemonic"])
+            self.wait_until(lambda: restored.getwalletinfo()["hd_accounts"] == 1)
+            assert_equal(restored.getbalance(hd_account=1), 2)
 
     def run_test(self):
         node = self.nodes[0]

@@ -1023,6 +1023,7 @@ void TestHDAccountPublicKey(interfaces::Node& node, ClientModel& clientModel, co
     bip39Page.tableView()->selectRow(0);
     QVERIFY(!bip39Page.keyButton()->isEnabled());
     QVERIFY(bip39Page.keyButton()->toolTip().contains("Only a BIP44 wallet"));
+    QVERIFY(bip39Page.keyButton()->toolTip().contains("create a BIP44 wallet"));
 
     std::shared_ptr<CWallet> wallet = MakeBip39Wallet(node, walletType::bip44Wallet);
     QVERIFY(wallet);
