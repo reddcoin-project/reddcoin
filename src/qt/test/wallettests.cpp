@@ -68,6 +68,8 @@
 #include <QVBoxLayout>
 #include <QTextEdit>
 #include <QListView>
+#include <QPlainTextEdit>
+#include <QClipboard>
 #include <QMessageBox>
 #include <QDialogButtonBox>
 
@@ -922,8 +924,8 @@ void AnswerNewAccount(const QString& label, bool force, NewAccountAnswer* answer
     });
 }
 
-//! A bip39 wallet on a mock database, at the fixture's tip.
-std::shared_ptr<CWallet> MakeBip39Wallet(interfaces::Node& node)
+//! A bip39 (or bip44) wallet on a mock database, at the fixture's tip.
+std::shared_ptr<CWallet> MakeBip39Wallet(interfaces::Node& node, walletType type = walletType::bip39Wallet)
 {
     std::shared_ptr<CWallet> wallet = std::make_shared<CWallet>(node.context()->chain.get(), "", CreateMockWalletDatabase());
     wallet->LoadWallet();
@@ -931,7 +933,7 @@ std::shared_ptr<CWallet> MakeBip39Wallet(interfaces::Node& node)
     LOCK2(wallet->cs_wallet, ::cs_main);
     wallet->SetMinVersion(FEATURE_LATEST);
     WalletOptions walletoptions;
-    walletoptions.walletType = walletType::bip39Wallet;
+    walletoptions.walletType = type;
     if (!spk_man.SetupGeneration(walletoptions)) return nullptr;
     wallet->SetLastBlockProcessed(node.context()->chainman->ActiveChain().Height(), node.context()->chainman->ActiveChain().Tip()->GetBlockHash());
     return wallet;
@@ -980,6 +982,119 @@ void PayInABlock(interfaces::Node& node, TestChain100Setup& test, const std::vec
 //! account selectors of the send and receive pages, the Account column and
 //! filter of the transaction list, the unlock prompt of the first account of
 //! an encrypted wallet, Move funds an account at a time, and the restore report.
+//! What the public key dialog showed and copied.
+struct PublicKeyAnswer {
+    QString key;
+    QString text;
+    QString copied;
+    WalletModel::EncryptionStatus status{WalletModel::Unencrypted}; //!< while it was open
+    bool cut_off{false}; //!< whether the dialog was too small for its text
+};
+
+//! Copy from the public key dialog that opens next, and close it.
+void AnswerPublicKey(WalletModel& model, PublicKeyAnswer* answer)
+{
+    QTimer::singleShot(0, [&model, answer]() {
+        for (QWidget* widget : QApplication::topLevelWidgets()) {
+            HDAccountKeyDialog* dialog = qobject_cast<HDAccountKeyDialog*>(widget);
+            if (!dialog || !dialog->isVisible()) continue;
+            answer->key = dialog->keyEdit()->toPlainText();
+            for (QLabel* label : dialog->findChildren<QLabel*>()) answer->text += label->text() + "\n";
+            answer->status = model.getEncryptionStatus();
+            for (QLabel* label : dialog->findChildren<QLabel*>()) {
+                if (label->height() < label->heightForWidth(label->width())) answer->cut_off = true;
+            }
+            dialog->copyButton()->click();
+            answer->copied = QApplication::clipboard()->text();
+            dialog->reject();
+        }
+    });
+}
+
+//! The public key of an account: of bip44 wallets only, for account 0 and
+//! those above. A locked wallet is unlocked to read it, and locked again
+//! before it is shown.
+void TestHDAccountPublicKey(interfaces::Node& node, ClientModel& clientModel, const PlatformStyle* platform_style)
+{
+    std::shared_ptr<CWallet> bip39 = MakeBip39Wallet(node);
+    QVERIFY(bip39);
+    WalletModel bip39Model(interfaces::MakeWallet(bip39), clientModel, platform_style);
+    HDAccountsPage bip39Page(platform_style);
+    bip39Page.setModel(&bip39Model);
+    bip39Page.tableView()->selectRow(0);
+    QVERIFY(!bip39Page.keyButton()->isEnabled());
+    QVERIFY(bip39Page.keyButton()->toolTip().contains("Only a BIP44 wallet"));
+    QVERIFY(bip39Page.keyButton()->toolTip().contains("create a BIP44 wallet"));
+
+    std::shared_ptr<CWallet> wallet = MakeBip39Wallet(node, walletType::bip44Wallet);
+    QVERIFY(wallet);
+    const SecureString passphrase{"passphrase"};
+    WalletModel model(interfaces::MakeWallet(wallet), clientModel, platform_style);
+    uint32_t account{0};
+    CTxDestination first;
+    std::vector<bilingual_str> warnings;
+    bilingual_str error;
+    QVERIFY(model.wallet().newHDAccount("shop", /* force */ true, account, first, warnings, error));
+    std::string expected[2], path;
+    QVERIFY(model.wallet().getHDAccountXpub(0, expected[0], path, error));
+    QVERIFY(model.wallet().getHDAccountXpub(1, expected[1], path, error));
+    QVERIFY(expected[0] != expected[1]);
+    // Account 2 is kept ahead: the wallet has not created it.
+    std::string none;
+    QVERIFY(!model.wallet().getHDAccountXpub(2, none, path, error));
+    QVERIFY(none.empty());
+    QVERIFY(wallet->EncryptWallet(passphrase));
+    QVERIFY(model.setWalletLocked(true));
+
+    HDAccountsPage page(platform_style);
+    page.setModel(&model);
+    QString told;
+    QObject::connect(&page, &HDAccountsPage::message, [&](const QString&, const QString& text, unsigned int) { told = text; });
+    page.tableView()->clearSelection();
+    QVERIFY(!page.keyButton()->isEnabled());
+    page.tableView()->selectRow(0);
+    QVERIFY(page.keyButton()->isEnabled());
+
+    // The passphrase is not given: nothing is shown.
+    PublicKeyAnswer answer;
+    AnswerPublicKey(model, &answer);
+    page.keyButton()->click();
+    QCoreApplication::processEvents();
+    QVERIFY(answer.key.isEmpty());
+
+    int asked{0};
+    QObject::connect(&model, &WalletModel::requireUnlock, [&] {
+        ++asked;
+        QVERIFY(model.setWalletLocked(false, passphrase));
+    });
+    for (int row = 0; row < 2; ++row) {
+        page.tableView()->selectRow(row);
+        answer = {};
+        AnswerPublicKey(model, &answer);
+        page.keyButton()->click();
+        QCOMPARE(asked, row + 1);
+        QCOMPARE(answer.key, QString::fromStdString(expected[row]));
+        QCOMPARE(answer.copied, answer.key);
+        QVERIFY(answer.text.contains(QString("m/44'/1'/%1'").arg(row)));
+        QVERIFY(answer.text.contains("Keep it private"));
+        QVERIFY(!answer.cut_off);
+        QCOMPARE(answer.status, WalletModel::Locked);
+        QCOMPARE(model.getEncryptionStatus(), WalletModel::Locked);
+    }
+    QVERIFY(told.isEmpty());
+
+    // Unlocked for staking only: it says so, and shows nothing.
+    QVERIFY(model.setWalletLocked(false, passphrase));
+    model.setWalletUnlockStaking(true);
+    answer = {};
+    AnswerPublicKey(model, &answer);
+    page.keyButton()->click();
+    QCoreApplication::processEvents();
+    QVERIFY(answer.key.isEmpty());
+    QVERIFY(told.contains("staking only"));
+    model.setWalletUnlockStaking(false);
+}
+
 void TestHDAccountsGUI(interfaces::Node& node)
 {
     TestChain100Setup test;
@@ -1017,6 +1132,7 @@ void TestHDAccountsGUI(interfaces::Node& node)
     OptionsModel optionsModel;
     ClientModel clientModel(node, &optionsModel);
     WalletModel walletModel(interfaces::MakeWallet(wallet), clientModel, platformStyle.get());
+    TestHDAccountPublicKey(node, clientModel, platformStyle.get());
     const int unit{optionsModel.getDisplayUnit()};
     std::vector<interfaces::WalletHDAccount> accounts{walletModel.wallet().listHDAccounts(/* with_balances */ true)};
     QCOMPARE(int(accounts.size()), 2);

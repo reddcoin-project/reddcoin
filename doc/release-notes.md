@@ -484,6 +484,19 @@ Languages include [English (default), chinese_simplified, chinese_traditional, f
     it has handed out that are unpaid. `sethdaccount hd_account ( "label"
     retired )` changes the label of an account, or retires it (no new
     address; still watched and spendable) or brings it back.
+  - `gethdaccountxpub ( hd_account )` gives the extended public key of an
+    account of a `bip44` wallet, for software that makes and watches its
+    addresses and must not be able to spend. Unlike `gethdwalletinfo` it gives
+    no seed, phrase or private key. The wallet has to be unlocked. It sees
+    payments to addresses made elsewhere only as far ahead as it looks: the
+    `-keypool` size. In the GUI, "Public key…" on the HD accounts page shows
+    the key and copies it.
+  - Every account watches as many receive addresses past the last one used as
+    `-keypool` says (default 1000, and never fewer than 20), as account 0
+    does, and so does a restore. Until now accounts above 0 watched 20. An
+    existing wallet derives the further keys once it is unlocked. Payments
+    that were made to them before that are found by a rescan
+    (`rescanblockchain`).
   - `hd_account` is a new argument of `getnewaddress`, `getrawchangeaddress`,
     `getbalance` (the whole wallet when it is not given), `sendtoaddress` and
     `sendmany`, and an option of `fundrawtransaction`,
@@ -501,8 +514,8 @@ Languages include [English (default), chinese_simplified, chinese_traditional, f
   - A fee bump spends the account of the original inputs and keeps the
     original change. Staking stakes the coins of every account, and a stake
     pays the account of its kernel.
-  - While the wallet is locked, each account hands out up to 20 addresses
-    derived ahead of use, `newhdaccount` hands out the one account kept
+  - While the wallet is locked, each account hands out addresses derived
+    ahead of use, `newhdaccount` hands out the one account kept
     ahead, and payments to them are seen. Beyond that, and for the first
     account, the wallet has to be unlocked.
   - **The first account marks the wallet, and that cannot be undone.**

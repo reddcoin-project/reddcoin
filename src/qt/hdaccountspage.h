@@ -21,6 +21,7 @@ QT_BEGIN_NAMESPACE
 class QCheckBox;
 class QLabel;
 class QLineEdit;
+class QPlainTextEdit;
 class QPushButton;
 class QTableView;
 QT_END_NAMESPACE
@@ -51,6 +52,22 @@ private:
     QPushButton* m_create;
 };
 
+/** Shows the public key of an HD account, to copy, and says what it gives away. */
+class HDAccountKeyDialog : public QDialog
+{
+    Q_OBJECT
+
+public:
+    HDAccountKeyDialog(uint32_t account, const QString& xpub, const QString& path, QWidget* parent = nullptr);
+
+    QPlainTextEdit* keyEdit() const { return m_key; }
+    QPushButton* copyButton() const { return m_copy; }
+
+private:
+    QPlainTextEdit* m_key;
+    QPushButton* m_copy;
+};
+
 /** The HD accounts of a legacy HD wallet: what each holds, and creating,
  *  renaming, retiring and finding them. */
 class HDAccountsPage : public QWidget
@@ -71,6 +88,7 @@ public:
     QPushButton* renameButton() const { return m_rename_button; }
     QPushButton* retireButton() const { return m_retire_button; }
     QPushButton* unpaidButton() const { return m_unpaid_button; }
+    QPushButton* keyButton() const { return m_key_button; }
     QPushButton* findButton() const { return m_find_button; }
     QTableView* tableView() const { return m_view; }
     HDAccountTableModel* tableModel() const { return m_table_model; }
@@ -85,6 +103,7 @@ public Q_SLOTS:
     void renameAccount();
     void retireAccount();
     void showUnpaidAddresses();
+    void showPublicKey();
     void findAccounts();
 
 Q_SIGNALS:
@@ -115,6 +134,7 @@ private:
     QPushButton* m_rename_button;
     QPushButton* m_retire_button;
     QPushButton* m_unpaid_button;
+    QPushButton* m_key_button;
     QPushButton* m_find_button;
     QLabel* m_new_refusal;
     QLabel* m_earlier_seed;

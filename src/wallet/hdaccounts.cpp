@@ -94,9 +94,9 @@ bool CWallet::GetNewHDAccountDestination(uint32_t account, bool internal, Output
         return false;
     }
     const uint32_t index{internal ? it->second.next_change : it->second.next_receive};
-    // The gap: a restore watches HD_ACCOUNT_KEY_LOOKAHEAD keys beyond the
+    // The gap: a restore watches HD_ACCOUNT_ADDRESS_GAP keys beyond the
     // last one paid, and an address beyond them may not be found.
-    if (int64_t{index} > HighestPaidHDAccountIndex(account, internal) + HD_ACCOUNT_KEY_LOOKAHEAD) {
+    if (int64_t{index} > HighestPaidHDAccountIndex(account, internal) + HD_ACCOUNT_ADDRESS_GAP) {
         const bilingual_str gap{_("The last 20 addresses of this account have not been paid. Use one of them (listed by listhdaccounts for the account), or pass force; an address beyond the gap may not be found when the wallet is restored.")};
         if (!force) {
             error = gap;

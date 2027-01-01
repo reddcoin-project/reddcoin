@@ -5283,6 +5283,59 @@ static RPCHelpMan listhdaccounts()
     };
 }
 
+static RPCHelpMan gethdaccountxpub()
+{
+    return RPCHelpMan{"gethdaccountxpub",
+        "\nReturns the extended public key of an HD account of a bip44 wallet, and nothing secret. Software that is given\n"
+        "this key can make the addresses of the account and watch them, and cannot spend from them.\n"
+        "Keep the key private all the same: whoever has it sees every address and payment of the account. And whoever\n"
+        "has it and the private key of any one address of the account can work out the private keys of them all.\n"
+        "The wallet is not told of addresses made elsewhere. It sees payments to them only as far ahead as it looks:\n" +
+        strprintf("-keypool addresses past the last one used (default: %u). Use an account for one purpose: addresses that this\n", DEFAULT_KEYPOOL_SIZE) +
+        "wallet hands out of it as well would be used twice.\n" +
+        HELP_REQUIRING_PASSPHRASE,
+        {
+            {"hd_account", RPCArg::Type::NUM, RPCArg::Default{0}, "The account"},
+        },
+        RPCResult{
+            RPCResult::Type::OBJ, "", "",
+            {
+                {RPCResult::Type::NUM, "hd_account", "The number of the HD account"},
+                {RPCResult::Type::STR, "hdkeypath", "The derivation path of the key. The receive addresses are at /0/index below it"},
+                {RPCResult::Type::STR, "xpub", "The extended public key"},
+            }
+        },
+        RPCExamples{
+            HelpExampleCli("gethdaccountxpub", "")
+            + HelpExampleCli("gethdaccountxpub", "1")
+            + HelpExampleRpc("gethdaccountxpub", "1")
+        },
+        [&](const RPCHelpMan& self, const JSONRPCRequest& request) -> UniValue
+{
+    std::shared_ptr<CWallet> const pwallet = GetWalletForJSONRPCRequest(request);
+    if (!pwallet) return NullUniValue;
+    const LegacyScriptPubKeyMan& spk_man = EnsureLegacyScriptPubKeyMan(*pwallet);
+    LOCK(pwallet->cs_wallet);
+    // Said before the wallet has to be unlocked, which would not help.
+    if (!spk_man.IsBip44Enabled()) {
+        throw JSONRPCError(RPC_WALLET_ERROR, "Only a bip44 wallet has an account public key that its addresses derive from. To connect software that needs one, such as a payment gateway, create a bip44 wallet for it (createwallet with wallet_type \"bip44\")");
+    }
+    const uint32_t account{ParseHDAccount(*pwallet, request.params[0]).value_or(0)};
+    EnsureWalletIsUnlocked(*pwallet);
+    CExtPubKey xpub;
+    std::string path;
+    if (!spk_man.GetHDAccountExtPubKey(account, xpub, path)) {
+        throw JSONRPCError(RPC_WALLET_ERROR, "The seed of the wallet cannot be read");
+    }
+    UniValue result{UniValue::VOBJ};
+    result.pushKV("hd_account", static_cast<int64_t>(account));
+    result.pushKV("hdkeypath", path);
+    result.pushKV("xpub", EncodeExtPubKey(xpub));
+    return result;
+},
+    };
+}
+
 static RPCHelpMan sethdaccount()
 {
     return RPCHelpMan{"sethdaccount",
@@ -5447,6 +5500,7 @@ static const CRPCCommand commands[] =
     { "wallet",             &getnewaddress,                  },
     { "wallet",             &newhdaccount,                   },
     { "wallet",             &listhdaccounts,                 },
+    { "wallet",             &gethdaccountxpub,               },
     { "wallet",             &sethdaccount,                   },
     { "wallet",             &rescanhdaccounts,               },
     { "wallet",             &getrawchangeaddress,            },

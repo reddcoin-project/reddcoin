@@ -1587,6 +1587,23 @@ CPubKey LegacyScriptPubKeyMan::GenerateNewKey(WalletBatch &batch, CHDChain& hd_c
     return pubkey;
 }
 
+int64_t HDAccountReceiveLookahead()
+{
+    return std::max<int64_t>(gArgs.GetArg("-keypool", DEFAULT_KEYPOOL_SIZE), HD_ACCOUNT_ADDRESS_GAP);
+}
+
+//! The key of a BIP44 account, m/44'/coin_type'/account': the last hardened level.
+static CExtKey DeriveBip44AccountKey(const CExtKey& master, uint32_t coin_type, uint32_t account)
+{
+    CExtKey purpose_key;
+    CExtKey coin_type_key;
+    CExtKey account_key;
+    master.Derive(purpose_key, 44 | BIP32_HARDENED_KEY_LIMIT);
+    purpose_key.Derive(coin_type_key, coin_type | BIP32_HARDENED_KEY_LIMIT);
+    coin_type_key.Derive(account_key, account | BIP32_HARDENED_KEY_LIMIT);
+    return account_key;
+}
+
 HDAccountKey DeriveHDAccountKeyFromMaster(const CExtKey& master, bool bip44, uint32_t coin_type, uint32_t account, bool internal, uint32_t index)
 {
     HDAccountKey result;
@@ -1595,11 +1612,7 @@ HDAccountKey DeriveHDAccountKeyFromMaster(const CExtKey& master, bool bip44, uin
     CExtKey child_key;
     if (bip44) {
         // m/44'/coin_type'/account'/chain/index
-        CExtKey purpose_key;
-        CExtKey coin_type_key;
-        master.Derive(purpose_key, 44 | BIP32_HARDENED_KEY_LIMIT);
-        purpose_key.Derive(coin_type_key, coin_type | BIP32_HARDENED_KEY_LIMIT);
-        coin_type_key.Derive(account_key, account | BIP32_HARDENED_KEY_LIMIT);
+        account_key = DeriveBip44AccountKey(master, coin_type, account);
         account_key.Derive(chain_key, internal ? 1 : 0);
         chain_key.Derive(child_key, index);
         result.path = {44 | BIP32_HARDENED_KEY_LIMIT, coin_type | BIP32_HARDENED_KEY_LIMIT, account | BIP32_HARDENED_KEY_LIMIT, internal ? 1U : 0U, index};
@@ -1639,6 +1652,19 @@ bool LegacyScriptPubKeyMan::DeriveHDAccountKey(uint32_t account, bool internal, 
     const CKeyID master_id = master.key.GetPubKey().GetID();
     std::copy(master_id.begin(), master_id.begin() + 4, metadata.key_origin.fingerprint);
     metadata.has_key_origin = true;
+    return true;
+}
+
+bool LegacyScriptPubKeyMan::GetHDAccountExtPubKey(uint32_t account, CExtPubKey& xpub, std::string& path) const
+{
+    LOCK(cs_KeyStore);
+    if (!m_hd_chain.IsBip44() || account >= BIP32_HARDENED_KEY_LIMIT) return false;
+    SecureVector seed;
+    if (!GetHDSeed(m_hd_chain, seed)) return false;
+    CExtKey master;
+    master.SetSeed(seed.data(), seed.size());
+    xpub = DeriveBip44AccountKey(master, Params().ExtCoinType(), account).Neuter();
+    path = strprintf("m/44'/%d'/%d'", Params().ExtCoinType(), account);
     return true;
 }
 
@@ -1744,7 +1770,7 @@ bool LegacyScriptPubKeyMan::SetupHDAccounts()
     bool ok{true};
     if (!m_hd_accounts.count(1)) ok = WriteHDAccount(batch, 1, pool);
     ok = ok && WriteHDAccountMeta(batch, meta);
-    ok = ok && ExtendHDAccountChain(batch, 1, false, HD_ACCOUNT_KEY_LOOKAHEAD - 1) && ExtendHDAccountChain(batch, 1, true, HD_ACCOUNT_KEY_LOOKAHEAD - 1);
+    ok = ok && ExtendHDAccountChain(batch, 1, false, HDAccountReceiveLookahead() - 1) && ExtendHDAccountChain(batch, 1, true, HD_ACCOUNT_ADDRESS_GAP - 1);
     // The flags last: adding a key writes the flags as they are in memory,
     // which have this one only once the transaction is committed. The
     // version is written here, and set in memory only once committed.
@@ -1813,8 +1839,8 @@ bool LegacyScriptPubKeyMan::TopUpHDAccounts()
         // still spent, and the change of each payment goes back to it.
         const bool retired{it->second.state == CHDAccount::State::RETIRED};
         const CHDAccount record{it->second};
-        if ((!retired && !ExtendHDAccountChain(batch, account, false, int64_t{record.next_receive} + HD_ACCOUNT_KEY_LOOKAHEAD - 1)) ||
-            !ExtendHDAccountChain(batch, account, true, int64_t{record.next_change} + HD_ACCOUNT_KEY_LOOKAHEAD - 1)) {
+        if ((!retired && !ExtendHDAccountChain(batch, account, false, int64_t{record.next_receive} + HDAccountReceiveLookahead() - 1)) ||
+            !ExtendHDAccountChain(batch, account, true, int64_t{record.next_change} + HD_ACCOUNT_ADDRESS_GAP - 1)) {
             m_hd_accounts_topup_owed = true;
             return false;
         }
@@ -1837,8 +1863,8 @@ bool LegacyScriptPubKeyMan::HDAccountsLookaheadHeld(uint32_t highest) const
         const auto extent = m_hd_account_extent.find(account);
         if (extent == m_hd_account_extent.end()) return false;
         const bool retired{it->second.state == CHDAccount::State::RETIRED};
-        if (!retired && extent->second.first < int64_t{it->second.next_receive} + HD_ACCOUNT_KEY_LOOKAHEAD - 1) return false;
-        if (extent->second.second < int64_t{it->second.next_change} + HD_ACCOUNT_KEY_LOOKAHEAD - 1) return false;
+        if (!retired && extent->second.first < int64_t{it->second.next_receive} + HDAccountReceiveLookahead() - 1) return false;
+        if (extent->second.second < int64_t{it->second.next_change} + HD_ACCOUNT_ADDRESS_GAP - 1) return false;
     }
     return true;
 }
@@ -1946,7 +1972,8 @@ bool LegacyScriptPubKeyMan::KeepHDAccountInMemory(uint32_t account)
     if (m_hd_discovery_accounts.count(account) || m_hd_account_extent.count(account)) return true;
     std::vector<DiscoveryKey> keys;
     for (const bool internal : {false, true}) {
-        for (uint32_t index = 0; index < HD_ACCOUNT_KEY_LOOKAHEAD; ++index) {
+        const int64_t count{internal ? HD_ACCOUNT_ADDRESS_GAP : HDAccountReceiveLookahead()};
+        for (uint32_t index = 0; index < count; ++index) {
             DiscoveryKey entry;
             if (!DeriveHDAccountKey(account, internal, index, entry.key, entry.metadata)) return false;
             entry.pubkey = entry.key.GetPubKey();
@@ -2179,7 +2206,7 @@ bool LegacyScriptPubKeyMan::RepairHDAccountKeys(std::vector<uint32_t>& found)
         bool held{false};
         for (const bool internal : {false, true}) {
             uint32_t misses{0};
-            for (uint32_t index = 0; misses < HD_ACCOUNT_KEY_LOOKAHEAD; ++index) {
+            for (uint32_t index = 0; misses < HD_ACCOUNT_ADDRESS_GAP; ++index) {
                 const HDAccountKey derived{DeriveHDAccountKeyFromMaster(master, m_hd_chain.IsBip44(), Params().ExtCoinType(), account, internal, index)};
                 const CPubKey pubkey{derived.key.GetPubKey()};
                 if (!HaveKey(pubkey.GetID())) {
@@ -2384,10 +2411,14 @@ std::pair<std::vector<uint32_t>, bool> LegacyScriptPubKeyMan::RebuildHDAccounts(
         CHDAccount record;
         record.state = CHDAccount::State::ACTIVE;
         record.nCreateTime = GetTime();
-        // The keys of a chain run HD_ACCOUNT_KEY_LOOKAHEAD past its next
-        // index, which is where the gap of a new address is measured from.
-        record.next_receive = static_cast<uint32_t>(std::max<int64_t>(last.first + 1 - HD_ACCOUNT_KEY_LOOKAHEAD, 0));
-        record.next_change = static_cast<uint32_t>(std::max<int64_t>(last.second + 1 - HD_ACCOUNT_KEY_LOOKAHEAD, 0));
+        // The keys of a chain run their look-ahead past its next index, which
+        // is where the gap of a new address is measured from. Fewer receive
+        // keys than the look-ahead are those of a version that kept as many
+        // as the gap: taken as such, no address is handed out a second time.
+        const int64_t receive_keys{last.first + 1};
+        const int64_t ahead{receive_keys < HDAccountReceiveLookahead() ? HD_ACCOUNT_ADDRESS_GAP : HDAccountReceiveLookahead()};
+        record.next_receive = static_cast<uint32_t>(std::max<int64_t>(receive_keys - ahead, 0));
+        record.next_change = static_cast<uint32_t>(std::max<int64_t>(last.second + 1 - HD_ACCOUNT_ADDRESS_GAP, 0));
         m_hd_accounts[account] = record;
         rebuilt.push_back(account);
     }

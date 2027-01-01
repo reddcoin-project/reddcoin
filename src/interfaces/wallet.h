@@ -116,6 +116,10 @@ public:
     //! The receive addresses of an HD account above 0 handed out and not yet paid.
     virtual std::vector<CTxDestination> getUnpaidHDAccountAddresses(uint32_t account) = 0;
 
+    //! The extended public key of an HD account of a bip44 wallet and its
+    //! derivation path (gethdaccountxpub). Needs the wallet unlocked.
+    virtual bool getHDAccountXpub(uint32_t account, std::string& xpub, std::string& path, bilingual_str& error) = 0;
+
     //! Scan the whole block chain for the HD accounts of the seed (rescanhdaccounts).
     //! found: the accounts this scan found.
     virtual bool rescanHDAccounts(int count, std::vector<uint32_t>& found, bilingual_str& error) = 0;
