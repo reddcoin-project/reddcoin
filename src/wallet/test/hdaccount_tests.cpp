@@ -440,8 +440,8 @@ BOOST_AUTO_TEST_CASE(lost_account_records_are_rebuilt)
         const std::string name{strprintf("rebuild_%d", wallet_type)};
         std::shared_ptr<CWallet> wallet = Create(name, wallet_type);
         // As the look-ahead leaves them: receive keys 3 + 20, change keys 1 + 20.
-        for (uint32_t i = 0; i < 3 + HD_ACCOUNT_KEY_LOOKAHEAD; ++i) AddAccountKey(*wallet, 1, false, i);
-        for (uint32_t i = 0; i < 1 + HD_ACCOUNT_KEY_LOOKAHEAD; ++i) AddAccountKey(*wallet, 1, true, i);
+        for (uint32_t i = 0; i < 3 + HD_ACCOUNT_ADDRESS_GAP; ++i) AddAccountKey(*wallet, 1, false, i);
+        for (uint32_t i = 0; i < 1 + HD_ACCOUNT_ADDRESS_GAP; ++i) AddAccountKey(*wallet, 1, true, i);
         AddAccountKey(*wallet, 3, false, 4);
         AddAccountKey(*wallet, 5, true, 6);
         CHDAccount kept;
@@ -499,6 +499,33 @@ BOOST_AUTO_TEST_CASE(lost_account_records_are_rebuilt)
     BOOST_CHECK(Assert(wallet->GetLegacyScriptPubKeyMan())->GetHDAccounts().empty());
     BOOST_CHECK(!Assert(wallet->GetLegacyScriptPubKeyMan())->GetHDAccountMeta());
     Unload(std::move(wallet));
+}
+
+// The same when the look-ahead is larger than the gap, as it is by default: of
+// a file of this version the next receive index is where the look-ahead starts.
+// A file of a version that kept 20 receive keys ahead has fewer keys than the
+// look-ahead, and its next index is 20 before their end, not 0: the addresses
+// handed out are not handed out again.
+BOOST_AUTO_TEST_CASE(lost_account_records_of_both_lookaheads)
+{
+    gArgs.ForceSetArg("-keypool", "50");
+    BOOST_CHECK_EQUAL(HDAccountReceiveLookahead(), 50);
+    for (const uint32_t ahead : {uint32_t{50}, HD_ACCOUNT_ADDRESS_GAP}) {
+        const std::string name{strprintf("rebuild_ahead_%u", ahead)};
+        std::shared_ptr<CWallet> wallet = Create(name, walletType::bip44Wallet);
+        for (uint32_t i = 0; i < 3 + ahead; ++i) AddAccountKey(*wallet, 1, false, i);
+        for (uint32_t i = 0; i < 1 + HD_ACCOUNT_ADDRESS_GAP; ++i) AddAccountKey(*wallet, 1, true, i);
+        wallet->SetWalletFlag(WALLET_FLAG_HD_ACCOUNTS);
+        Unload(std::move(wallet));
+        wallet = Load(name);
+        wallet->SyncWithHDAccountWorker();
+        const LegacyScriptPubKeyMan& spk_man = *Assert(wallet->GetLegacyScriptPubKeyMan());
+        BOOST_CHECK_EQUAL(spk_man.GetHDAccounts().at(1).next_receive, 3U);
+        BOOST_CHECK_EQUAL(spk_man.GetHDAccounts().at(1).next_change, 1U);
+        // Refilled at the load: a wallet of an earlier version catches up.
+        BOOST_CHECK(spk_man.GetHDAccountExtent(1) == std::make_pair(int64_t{3 + 50 - 1}, int64_t{1 + HD_ACCOUNT_ADDRESS_GAP - 1}));
+        Unload(std::move(wallet));
+    }
 }
 
 // A wallet with HD accounts requires FEATURE_HD_ACCOUNTS, above the version new
@@ -632,7 +659,7 @@ BOOST_AUTO_TEST_CASE(setup_marks_the_wallet)
             const std::map<uint32_t, CHDAccount> accounts{spk_man.GetHDAccounts()};
             BOOST_REQUIRE_EQUAL(accounts.size(), 1U);
             BOOST_CHECK(accounts.at(1).state == CHDAccount::State::POOL);
-            BOOST_CHECK(spk_man.GetHDAccountExtent(1) == std::make_pair(int64_t{HD_ACCOUNT_KEY_LOOKAHEAD - 1}, int64_t{HD_ACCOUNT_KEY_LOOKAHEAD - 1}));
+            BOOST_CHECK(spk_man.GetHDAccountExtent(1) == std::make_pair(int64_t{HD_ACCOUNT_ADDRESS_GAP - 1}, int64_t{HD_ACCOUNT_ADDRESS_GAP - 1}));
             BOOST_CHECK(spk_man.GetHDAccountExtent(2) == std::make_pair(int64_t{-1}, int64_t{-1}));
             BOOST_REQUIRE(spk_man.GetHDAccountMeta());
             BOOST_CHECK_EQUAL(spk_man.GetHDAccountMeta()->highest_used, 0U);
@@ -693,7 +720,7 @@ BOOST_AUTO_TEST_CASE(setup_that_does_not_commit_leaves_the_wallet_as_it_was)
     BOOST_REQUIRE(Setup(*wallet));
     BOOST_CHECK(wallet->IsWalletFlagSet(WALLET_FLAG_HD_ACCOUNTS));
     BOOST_CHECK_EQUAL(wallet->GetVersion(), FEATURE_HD_ACCOUNTS);
-    BOOST_CHECK(spk_man.GetHDAccountExtent(1) == std::make_pair(int64_t{HD_ACCOUNT_KEY_LOOKAHEAD - 1}, int64_t{HD_ACCOUNT_KEY_LOOKAHEAD - 1}));
+    BOOST_CHECK(spk_man.GetHDAccountExtent(1) == std::make_pair(int64_t{HD_ACCOUNT_ADDRESS_GAP - 1}, int64_t{HD_ACCOUNT_ADDRESS_GAP - 1}));
 }
 
 // A payment to an account moves its next index past the key paid, and keeps
@@ -719,8 +746,8 @@ BOOST_AUTO_TEST_CASE(payment_keeps_the_next_account_ahead)
             BOOST_CHECK_EQUAL(spk_man.GetHDAccountMeta()->highest_used, 1U);
             BOOST_CHECK_EQUAL(spk_man.GetHDAccountMeta()->highest_derived, 2U);
             // 20 keys beyond the next index on each chain.
-            BOOST_CHECK(spk_man.GetHDAccountExtent(1) == std::make_pair(int64_t{6 + HD_ACCOUNT_KEY_LOOKAHEAD - 1}, int64_t{1 + HD_ACCOUNT_KEY_LOOKAHEAD - 1}));
-            BOOST_CHECK(spk_man.GetHDAccountExtent(2) == std::make_pair(int64_t{HD_ACCOUNT_KEY_LOOKAHEAD - 1}, int64_t{HD_ACCOUNT_KEY_LOOKAHEAD - 1}));
+            BOOST_CHECK(spk_man.GetHDAccountExtent(1) == std::make_pair(int64_t{6 + HD_ACCOUNT_ADDRESS_GAP - 1}, int64_t{1 + HD_ACCOUNT_ADDRESS_GAP - 1}));
+            BOOST_CHECK(spk_man.GetHDAccountExtent(2) == std::make_pair(int64_t{HD_ACCOUNT_ADDRESS_GAP - 1}, int64_t{HD_ACCOUNT_ADDRESS_GAP - 1}));
             BOOST_CHECK(spk_man.GetHDAccountExtent(3) == std::make_pair(int64_t{-1}, int64_t{-1}));
             Unload(std::move(wallet));
             wallet = Load(name);
@@ -758,12 +785,12 @@ BOOST_AUTO_TEST_CASE(retired_account_keeps_its_change_ahead)
         BOOST_REQUIRE(spk_man.WriteHDAccount(batch, 1, record));
     }
     const int64_t receive_extent{spk_man.GetHDAccountExtent(1).first};
-    for (uint32_t index = 0; index < 2 * HD_ACCOUNT_KEY_LOOKAHEAD; ++index) {
+    for (uint32_t index = 0; index < 2 * HD_ACCOUNT_ADDRESS_GAP; ++index) {
         CPubKey pubkey;
         BOOST_REQUIRE_MESSAGE(spk_man.GetHDAccountPubKey(1, true, index, pubkey), strprintf("change key %u", index));
         BOOST_REQUIRE(WITH_LOCK(wallet->cs_wallet, return spk_man.HandOutHDAccountKey(1, true, index)));
     }
-    BOOST_CHECK_EQUAL(spk_man.GetHDAccountExtent(1).second, int64_t{3 * HD_ACCOUNT_KEY_LOOKAHEAD - 1});
+    BOOST_CHECK_EQUAL(spk_man.GetHDAccountExtent(1).second, int64_t{3 * HD_ACCOUNT_ADDRESS_GAP - 1});
     BOOST_CHECK_EQUAL(spk_man.GetHDAccountExtent(1).first, receive_extent);
     Unload(std::move(wallet));
 }
@@ -799,8 +826,8 @@ BOOST_AUTO_TEST_CASE(locked_wallet_owes_the_lookahead)
             if (staking_only) wallet->SetIsWalletStakingOnly(true);
             wallet->SyncWithHDAccountWorker();
             BOOST_CHECK(spk_man.GetHDAccounts().at(2).state == CHDAccount::State::POOL);
-            BOOST_CHECK(spk_man.GetHDAccountExtent(2) == std::make_pair(int64_t{HD_ACCOUNT_KEY_LOOKAHEAD - 1}, int64_t{HD_ACCOUNT_KEY_LOOKAHEAD - 1}));
-            BOOST_CHECK(spk_man.GetHDAccountExtent(1).first == int64_t{4 + HD_ACCOUNT_KEY_LOOKAHEAD - 1});
+            BOOST_CHECK(spk_man.GetHDAccountExtent(2) == std::make_pair(int64_t{HD_ACCOUNT_ADDRESS_GAP - 1}, int64_t{HD_ACCOUNT_ADDRESS_GAP - 1}));
+            BOOST_CHECK(spk_man.GetHDAccountExtent(1).first == int64_t{4 + HD_ACCOUNT_ADDRESS_GAP - 1});
             BOOST_CHECK(!spk_man.IsHDAccountsTopUpOwed());
             if (staking_only) wallet->SetIsWalletStakingOnly(false);
             BOOST_REQUIRE(wallet->Lock());

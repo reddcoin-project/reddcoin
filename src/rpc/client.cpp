@@ -199,6 +199,7 @@ static const CRPCConvertParam vRPCConvertParams[] =
     { "sendmany", 10, "hd_account"},
     { "newhdaccount", 1, "force"},
     { "listhdaccounts", 0, "hd_account"},
+    { "gethdaccountxpub", 0, "hd_account"},
     { "sethdaccount", 0, "hd_account"},
     { "sethdaccount", 2, "retired"},
     { "rescanhdaccounts", 0, "count"},

@@ -23,6 +23,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QMessageBox>
+#include <QPlainTextEdit>
 #include <QPushButton>
 #include <QTableView>
 #include <QVBoxLayout>
@@ -68,6 +69,48 @@ bool NewHDAccountDialog::force() const
     return m_force && m_force->isChecked();
 }
 
+HDAccountKeyDialog::HDAccountKeyDialog(uint32_t account, const QString& xpub, const QString& path, QWidget* parent)
+    : QDialog(parent),
+      m_key(new QPlainTextEdit(xpub, this))
+{
+    setWindowTitle(tr("Public key of account %1").arg(account));
+    QVBoxLayout* layout = new QVBoxLayout(this);
+    QLabel* intro = new QLabel(tr("Software that is given this key, such as a payment gateway, can make the addresses of account %1 and watch them. It cannot spend from them.").arg(account), this);
+    intro->setWordWrap(true);
+    layout->addWidget(intro);
+
+    m_key->setReadOnly(true);
+    m_key->setTabChangesFocus(true);
+    m_key->setFont(GUIUtil::fixedPitchFont());
+    // The key has no spaces to break a line at.
+    m_key->setWordWrapMode(QTextOption::WrapAnywhere);
+    m_key->setFixedHeight(m_key->fontMetrics().lineSpacing() * 3 + 2 * (m_key->frameWidth() + int(m_key->document()->documentMargin())));
+    m_key->setMinimumWidth(GUIUtil::TextWidth(m_key->fontMetrics(), xpub.left(60)));
+    m_key->setAccessibleName(windowTitle());
+    layout->addWidget(m_key);
+    QLabel* derivation = new QLabel(tr("Derivation path: %1").arg(path), this);
+    derivation->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    layout->addWidget(derivation);
+
+    QLabel* privacy = new QLabel(tr("Keep it private all the same: whoever has it sees every address and payment of this account. "
+                                    "Never give it out together with a private key of the account: the two give away the whole account.") +
+                                 "\n\n" + tr("Use the account for this purpose only. Addresses that this wallet hands out of it as well would be used twice."), this);
+    privacy->setObjectName("privacyLabel");
+    privacy->setWordWrap(true);
+    layout->addWidget(privacy);
+
+    QDialogButtonBox* buttons = new QDialogButtonBox(QDialogButtonBox::Close, this);
+    m_copy = buttons->addButton(tr("&Copy key"), QDialogButtonBox::ActionRole);
+    m_copy->setDefault(true);
+    layout->addWidget(buttons);
+    connect(m_copy, &QPushButton::clicked, this, [this] { GUIUtil::setClipboard(m_key->toPlainText()); });
+    connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
+    // A dialog takes its height without regard to lines that wrap, and would
+    // cut the text off.
+    const int width{sizeHint().width()};
+    setMinimumSize(width, layout->totalHeightForWidth(width));
+}
+
 HDAccountsPage::HDAccountsPage(const PlatformStyle* platform_style, QWidget* parent)
     : QWidget(parent),
       m_platform_style(platform_style),
@@ -78,6 +121,7 @@ HDAccountsPage::HDAccountsPage(const PlatformStyle* platform_style, QWidget* par
       m_rename_button(new QPushButton(tr("&Rename…"), this)),
       m_retire_button(new QPushButton(tr("Re&tire"), this)),
       m_unpaid_button(new QPushButton(tr("&Unpaid addresses"), this)),
+      m_key_button(new QPushButton(tr("&Public key…"), this)),
       m_find_button(new QPushButton(tr("&Find accounts…"), this)),
       m_new_refusal(new QLabel(this)),
       m_earlier_seed(new QLabel(this))
@@ -116,6 +160,7 @@ HDAccountsPage::HDAccountsPage(const PlatformStyle* platform_style, QWidget* par
     buttons->addWidget(m_rename_button);
     buttons->addWidget(m_retire_button);
     buttons->addWidget(m_unpaid_button);
+    buttons->addWidget(m_key_button);
     buttons->addStretch();
     buttons->addWidget(m_find_button);
 
@@ -131,6 +176,7 @@ HDAccountsPage::HDAccountsPage(const PlatformStyle* platform_style, QWidget* par
     connect(m_rename_button, &QPushButton::clicked, this, &HDAccountsPage::renameAccount);
     connect(m_retire_button, &QPushButton::clicked, this, &HDAccountsPage::retireAccount);
     connect(m_unpaid_button, &QPushButton::clicked, this, &HDAccountsPage::showUnpaidAddresses);
+    connect(m_key_button, &QPushButton::clicked, this, &HDAccountsPage::showPublicKey);
     connect(m_find_button, &QPushButton::clicked, this, &HDAccountsPage::findAccounts);
     updateButtons();
 }
@@ -255,6 +301,10 @@ void HDAccountsPage::updateButtons()
     m_retire_button->setEnabled(usable && above_zero);
     m_retire_button->setText(above_zero && selected->retired ? tr("Bring &back") : tr("Re&tire"));
     m_unpaid_button->setEnabled(usable && above_zero);
+    const bool bip44{m_model && m_model->wallet().bip44Enabled()};
+    m_key_button->setEnabled(usable && selected && bip44);
+    m_key_button->setToolTip(bip44 ? tr("The public key of the selected account, for software that watches its addresses and cannot spend, such as a payment gateway")
+                                   : tr("Only a BIP44 wallet has an account public key that its addresses derive from. To connect a payment gateway, create a BIP44 wallet for it."));
     m_find_button->setEnabled(usable);
     if (m_model && !m_state.supported) {
         m_intro->setText(tr("HD accounts are available in legacy HD wallets with private keys only. Use a separate wallet to keep funds apart."));
@@ -378,6 +428,34 @@ void HDAccountsPage::showUnpaidAddresses()
     box.setDefaultButton(QMessageBox::Ok);
     box.setTextInteractionFlags(Qt::TextSelectableByMouse);
     box.exec();
+}
+
+void HDAccountsPage::showPublicKey()
+{
+    const interfaces::WalletHDAccount* selected = selectedAccount();
+    if (!m_model || !selected) return;
+    const uint32_t number{selected->number};
+    if (m_model->getWalletUnlockStaking()) {
+        Q_EMIT message(tr("Public key"), tr("The wallet is unlocked for staking only. Lock it, then try again: it asks for the passphrase."), CClientUIInterface::MSG_WARNING);
+        return;
+    }
+    std::string xpub;
+    std::string path;
+    bilingual_str error;
+    bool read{false};
+    {
+        // Reading the key needs the seed, showing it does not: a wallet that
+        // was locked is locked again before the dialog opens.
+        const WalletModel::UnlockContext unlock(m_model->requestUnlock());
+        if (!unlock.isValid()) return;
+        read = m_model->wallet().getHDAccountXpub(number, xpub, path, error);
+    }
+    if (!read) {
+        Q_EMIT message(tr("Public key"), QString::fromStdString(error.translated), CClientUIInterface::MSG_ERROR);
+        return;
+    }
+    HDAccountKeyDialog dialog(number, QString::fromStdString(xpub), QString::fromStdString(path), this);
+    dialog.exec();
 }
 
 void HDAccountsPage::findAccounts()

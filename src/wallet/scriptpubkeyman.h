@@ -60,10 +60,18 @@ public:
 //! Default for -keypool
 static const unsigned int DEFAULT_KEYPOOL_SIZE = 1000;
 
-//! How many keys of each chain of an HD account are kept derived beyond the
-//! next index to hand out: a payment to one of them is recognised, and a
-//! restore watches as many.
-static constexpr uint32_t HD_ACCOUNT_KEY_LOOKAHEAD{20};
+//! How many addresses in a row an HD account hands out unpaid. Other BIP44
+//! wallets look no further when they restore a phrase. Change keys are kept
+//! derived this far beyond the next index to hand out; for receive keys see
+//! HDAccountReceiveLookahead.
+static constexpr uint32_t HD_ACCOUNT_ADDRESS_GAP{20};
+
+//! How many receive keys of an HD account are kept derived beyond the next
+//! index to hand out: a payment to one of them is recognised, and a restore
+//! watches as many. It is the -keypool size, as for account 0, since software
+//! that is given the account's public key (gethdaccountxpub) makes addresses
+//! without telling the wallet; but never less than the gap.
+int64_t HDAccountReceiveLookahead();
 
 //! A key of an HD account and its derivation path, in numbers and as text.
 struct HDAccountKey {
@@ -617,8 +625,8 @@ public:
     bool SetupHDAccounts();
     //! Keep the look-ahead: every account up to the one after the highest
     //! used, or the highest handed out if that is higher, with
-    //! HD_ACCOUNT_KEY_LOOKAHEAD keys beyond the next index on each chain of
-    //! every account that is not retired. Needs the wallet's lock. False when
+    //! HDAccountReceiveLookahead() receive keys and HD_ACCOUNT_ADDRESS_GAP
+    //! change keys beyond the next index of every account that is not retired. Needs the wallet's lock. False when
     //! it is owed and cannot be done now for want of the seed.
     bool TopUpHDAccounts();
     //! Whether look-ahead is owed at the next unlock.
@@ -632,6 +640,11 @@ public:
     bool HasHDAccountKeys() const;
     //! The public key at an index of a chain of an HD account, if derived.
     bool GetHDAccountPubKey(uint32_t account, bool internal, uint32_t index, CPubKey& pubkey) const;
+    //! The extended public key of an HD account of a BIP44 chain, and its path.
+    //! Nothing else has one that its addresses derive from. Whether the wallet
+    //! has created the account is for the caller to check. False when the
+    //! chain is not BIP44, or the seed cannot be read (the wallet is locked).
+    bool GetHDAccountExtPubKey(uint32_t account, CExtPubKey& xpub, std::string& path) const;
     //! The account, chain and index of a script of a key of an HD account above 0.
     bool GetHDAccountKeyOfScript(const CScript& script, uint32_t& account, bool& internal, uint32_t& index) const;
     //! Note that the key at `index` of a chain of `account` has been handed
@@ -678,7 +691,7 @@ public:
     bool IsHDAccountRepairOwed() const;
     //! Match the keys of the wallet against the accounts of its seed, account
     //! 1 and the account after each one it holds keys of, with a gap of
-    //! HD_ACCOUNT_KEY_LOOKAHEAD keys on each chain; write the metadata of the
+    //! HD_ACCOUNT_ADDRESS_GAP keys on each chain; write the metadata of the
     //! keys that lost it, a record of each account found, and, if any was,
     //! the flag and FEATURE_HD_ACCOUNTS, in one
     //! transaction. `found` gets the accounts found. False, and still owed,

@@ -307,11 +307,11 @@ bool CWallet::GetHDAccountChangeDestination(uint32_t account, OutputType type, C
     if (type == OutputType::BECH32M) type = OutputType::BECH32;
     const uint32_t next{record->second.next_change};
     uint32_t index{next};
-    if (next >= HD_ACCOUNT_KEY_LOOKAHEAD) {
+    if (next >= HD_ACCOUNT_ADDRESS_GAP) {
         // The last change addresses handed out, unpaid if no transaction that
         // is neither conflicted nor abandoned pays them, confirmed or not.
         std::set<CScript> recent;
-        for (uint32_t i = next - HD_ACCOUNT_KEY_LOOKAHEAD; i < next; ++i) {
+        for (uint32_t i = next - HD_ACCOUNT_ADDRESS_GAP; i < next; ++i) {
             CPubKey pubkey;
             if (!spk_man->GetHDAccountPubKey(account, true, i, pubkey)) continue;
             for (const OutputType form : {OutputType::LEGACY, OutputType::P2SH_SEGWIT, OutputType::BECH32}) {
@@ -331,7 +331,7 @@ bool CWallet::GetHDAccountChangeDestination(uint32_t account, OutputType type, C
             }
             if (any_paid) break;
         }
-        if (!any_paid) index = next - HD_ACCOUNT_KEY_LOOKAHEAD;
+        if (!any_paid) index = next - HD_ACCOUNT_ADDRESS_GAP;
     }
     CPubKey pubkey;
     if (!spk_man->GetHDAccountPubKey(account, true, index, pubkey)) {
