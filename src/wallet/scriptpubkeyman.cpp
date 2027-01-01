@@ -1565,6 +1565,18 @@ CPubKey LegacyScriptPubKeyMan::GenerateNewKey(WalletBatch &batch, CHDChain& hd_c
     return pubkey;
 }
 
+//! The key of a BIP44 account, m/44'/coin_type'/account': the last hardened level.
+static CExtKey DeriveBip44AccountKey(const CExtKey& master, uint32_t coin_type, uint32_t account)
+{
+    CExtKey purpose_key;
+    CExtKey coin_type_key;
+    CExtKey account_key;
+    master.Derive(purpose_key, 44 | BIP32_HARDENED_KEY_LIMIT);
+    purpose_key.Derive(coin_type_key, coin_type | BIP32_HARDENED_KEY_LIMIT);
+    coin_type_key.Derive(account_key, account | BIP32_HARDENED_KEY_LIMIT);
+    return account_key;
+}
+
 HDAccountKey DeriveHDAccountKeyFromMaster(const CExtKey& master, bool bip44, uint32_t coin_type, uint32_t account, bool internal, uint32_t index)
 {
     HDAccountKey result;
@@ -1573,11 +1585,7 @@ HDAccountKey DeriveHDAccountKeyFromMaster(const CExtKey& master, bool bip44, uin
     CExtKey child_key;
     if (bip44) {
         // m/44'/coin_type'/account'/chain/index
-        CExtKey purpose_key;
-        CExtKey coin_type_key;
-        master.Derive(purpose_key, 44 | BIP32_HARDENED_KEY_LIMIT);
-        purpose_key.Derive(coin_type_key, coin_type | BIP32_HARDENED_KEY_LIMIT);
-        coin_type_key.Derive(account_key, account | BIP32_HARDENED_KEY_LIMIT);
+        account_key = DeriveBip44AccountKey(master, coin_type, account);
         account_key.Derive(chain_key, internal ? 1 : 0);
         chain_key.Derive(child_key, index);
         result.path = {44 | BIP32_HARDENED_KEY_LIMIT, coin_type | BIP32_HARDENED_KEY_LIMIT, account | BIP32_HARDENED_KEY_LIMIT, internal ? 1U : 0U, index};
@@ -1617,6 +1625,19 @@ bool LegacyScriptPubKeyMan::DeriveHDAccountKey(uint32_t account, bool internal, 
     const CKeyID master_id = master.key.GetPubKey().GetID();
     std::copy(master_id.begin(), master_id.begin() + 4, metadata.key_origin.fingerprint);
     metadata.has_key_origin = true;
+    return true;
+}
+
+bool LegacyScriptPubKeyMan::GetHDAccountExtPubKey(uint32_t account, CExtPubKey& xpub, std::string& path) const
+{
+    LOCK(cs_KeyStore);
+    if (!m_hd_chain.IsBip44() || account >= BIP32_HARDENED_KEY_LIMIT) return false;
+    SecureVector seed;
+    if (!GetHDSeed(m_hd_chain, seed)) return false;
+    CExtKey master;
+    master.SetSeed(seed.data(), seed.size());
+    xpub = DeriveBip44AccountKey(master, Params().ExtCoinType(), account).Neuter();
+    path = strprintf("m/44'/%d'/%d'", Params().ExtCoinType(), account);
     return true;
 }
 

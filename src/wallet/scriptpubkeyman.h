@@ -632,6 +632,11 @@ public:
     bool HasHDAccountKeys() const;
     //! The public key at an index of a chain of an HD account, if derived.
     bool GetHDAccountPubKey(uint32_t account, bool internal, uint32_t index, CPubKey& pubkey) const;
+    //! The extended public key of an HD account of a BIP44 chain, and its path.
+    //! Nothing else has one that its addresses derive from. Whether the wallet
+    //! has created the account is for the caller to check. False when the
+    //! chain is not BIP44, or the seed cannot be read (the wallet is locked).
+    bool GetHDAccountExtPubKey(uint32_t account, CExtPubKey& xpub, std::string& path) const;
     //! The account, chain and index of a script of a key of an HD account above 0.
     bool GetHDAccountKeyOfScript(const CScript& script, uint32_t& account, bool& internal, uint32_t& index) const;
     //! Note that the key at `index` of a chain of `account` has been handed
