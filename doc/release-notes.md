@@ -489,7 +489,8 @@ Languages include [English (default), chinese_simplified, chinese_traditional, f
     addresses and must not be able to spend. Unlike `gethdwalletinfo` it gives
     no seed, phrase or private key. The wallet has to be unlocked. It sees
     payments to addresses made elsewhere only as far ahead as it looks: the
-    `-keypool` size.
+    `-keypool` size. In the GUI, "Public key…" on the HD accounts page shows
+    the key and copies it.
   - Every account watches as many receive addresses past the last one used as
     `-keypool` says (default 1000, and never fewer than 20), as account 0
     does, and so does a restore. Until now accounts above 0 watched 20. An

@@ -8,6 +8,7 @@
 #include <amount.h>
 #include <interfaces/chain.h>
 #include <interfaces/handler.h>
+#include <key_io.h>
 #include <policy/fees.h>
 #include <primitives/transaction.h>
 #include <rpc/server.h>
@@ -235,6 +236,30 @@ public:
     {
         LOCK(m_wallet->cs_wallet);
         return m_wallet->GetUnpaidHDAccountAddresses(account);
+    }
+    bool getHDAccountXpub(uint32_t account, std::string& xpub, std::string& path, bilingual_str& error) override
+    {
+        const LegacyScriptPubKeyMan* spk_man = m_wallet->IsWalletFlagSet(WALLET_FLAG_DESCRIPTORS) ? nullptr : m_wallet->GetLegacyScriptPubKeyMan();
+        if (!spk_man || !spk_man->IsBip44Enabled()) {
+            error = _("Only a BIP44 wallet has an account public key that its addresses derive from.");
+            return false;
+        }
+        LOCK(m_wallet->cs_wallet);
+        if (account > 0) {
+            const std::map<uint32_t, CHDAccount> accounts{spk_man->GetHDAccounts()};
+            const auto it = accounts.find(account);
+            if (it == accounts.end() || it->second.state == CHDAccount::State::POOL) {
+                error = strprintf(_("This wallet has no HD account %u."), account);
+                return false;
+            }
+        }
+        CExtPubKey key;
+        if (!spk_man->GetHDAccountExtPubKey(account, key, path)) {
+            error = _("The seed of the wallet cannot be read. Unlock the wallet, then try again.");
+            return false;
+        }
+        xpub = EncodeExtPubKey(key);
+        return true;
     }
     bool rescanHDAccounts(int count, std::vector<uint32_t>& found, bilingual_str& error) override
     {
