@@ -8,13 +8,17 @@ The addresses of the account derive from the key and nothing else, here with
 a BIP32 derivation of the test's own. No secret of the wallet is in the reply.
 Wallets whose addresses cannot be derived from a public key are refused, and
 so is a wallet that is locked, or unlocked for staking only.
+
+Software that has the key does not tell the wallet of the addresses it makes:
+the wallet sees payments to them -keypool addresses ahead in every account,
+also while it is locked, and when it is restored from its phrase.
 """
 
 import hashlib
 import hmac
 import json
 
-from test_framework.address import base58_to_byte
+from test_framework.address import base58_to_byte, key_to_p2pkh
 from test_framework.key import ECPubKey, SECP256K1, SECP256K1_G, SECP256K1_ORDER
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import (
@@ -89,6 +93,43 @@ class WalletHDAccountXpubTest(BitcoinTestFramework):
             assert secret not in reply
         assert "prv" not in reply
 
+    def test_watched_ahead(self):
+        self.log.info("Payments are seen as far ahead as -keypool says, in every account")
+        self.restart_node(0, ["-staking=0", "-keypool=1000"])
+        node = self.nodes[0]
+        node._base_rpc = node.rpc
+        if self.default_wallet_name not in node.listwallets():
+            node._base_rpc.loadwallet(self.default_wallet_name)
+        funder = node.get_wallet_rpc(self.default_wallet_name)
+        # Blocks are made by the wallet of calls that name none.
+        node.rpc = funder
+        made = node._base_rpc.createwallet(wallet_name="shop", descriptors=False, wallet_type="bip44", passphrase=PASSPHRASE)
+        wallet = node.get_wallet_rpc("shop")
+        wallet.walletpassphrase(PASSPHRASE, 600)
+        # Account 0 is paid, for a restore to look for account 1.
+        funder.sendtoaddress(wallet.getnewaddress(), 1)
+        self.generate(1)
+        wallet.newhdaccount("shop")
+        xpub = wallet.gethdaccountxpub(1)["xpub"]
+        wallet.walletlock()
+        # Index 0 is handed out: 1000 addresses are watched from index 1 on.
+        middle, last, beyond = [key_to_p2pkh(key) for key in receive_keys(xpub, (500, 1000, 1001))]
+        assert_equal([wallet.getaddressinfo(address)["ismine"] for address in (middle, last, beyond)], [True, True, False])
+        funder.sendtoaddress(middle, 2)
+        self.generate(1)
+        assert_equal(wallet.getbalance(hd_account=1), 2)
+        # What the wallet hands out itself stays within what other wallets find.
+        wallet.walletpassphrase(PASSPHRASE, 600)
+        self.wait_until(lambda: wallet.getaddressinfo(beyond)["ismine"])
+        for _ in range(20):
+            wallet.getnewaddress("", "legacy", 1)
+        assert_raises_rpc_error(-12, "The last 20 addresses of this account have not been paid", wallet.getnewaddress, "", "legacy", 1)
+
+        self.log.info("A restore sees them too")
+        restored = self.create("restored", wallet_type="bip44", mnemonic=made["mnemonic"])
+        self.wait_until(lambda: restored.getwalletinfo()["hd_accounts"] == 1)
+        assert_equal(restored.getbalance(hd_account=1), 2)
+
     def run_test(self):
         node = self.nodes[0]
 
@@ -133,6 +174,8 @@ class WalletHDAccountXpubTest(BitcoinTestFramework):
         if self.is_sqlite_compiled():
             descriptors = self.create("descriptors", descriptors=True)
             assert_raises_rpc_error(-4, "This type of wallet does not support this command", descriptors.gethdaccountxpub)
+
+        self.test_watched_ahead()
 
 
 if __name__ == '__main__':

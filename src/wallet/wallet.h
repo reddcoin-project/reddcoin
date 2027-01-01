@@ -569,7 +569,7 @@ public:
     //! change address that is not of the account spent.
     bool ResolveHDAccount(CCoinControl& coin_control, bilingual_str& error) const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
     //! Hand out a change address of an HD account above 0: the next index,
-    //! or, when the last HD_ACCOUNT_KEY_LOOKAHEAD handed out are all unpaid,
+    //! or, when the last HD_ACCOUNT_ADDRESS_GAP handed out are all unpaid,
     //! the lowest of them, so that a restore still finds change.
     bool GetHDAccountChangeDestination(uint32_t account, OutputType type, CTxDestination& dest, bilingual_str& error) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
 
@@ -583,7 +583,7 @@ public:
     //! marks the wallet. Its number, and its first address, labelled.
     bool NewHDAccount(const std::string& label, bool force, uint32_t& account, CTxDestination& first, std::vector<bilingual_str>& warnings, bilingual_str& error) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
     //! Hand out the next address of a chain of an HD account above 0, within
-    //! the gap of HD_ACCOUNT_KEY_LOOKAHEAD unpaid addresses unless `force`.
+    //! the gap of HD_ACCOUNT_ADDRESS_GAP unpaid addresses unless `force`.
     bool GetNewHDAccountDestination(uint32_t account, bool internal, OutputType type, const std::string& label, bool force, CTxDestination& dest, std::vector<bilingual_str>& warnings, bilingual_str& error) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
     //! The receive addresses of an HD account handed out and not yet paid.
     std::vector<CTxDestination> GetUnpaidHDAccountAddresses(uint32_t account) const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);

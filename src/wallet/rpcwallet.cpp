@@ -5291,8 +5291,8 @@ static RPCHelpMan gethdaccountxpub()
         "Keep the key private all the same: whoever has it sees every address and payment of the account. And whoever\n"
         "has it and the private key of any one address of the account can work out the private keys of them all.\n"
         "The wallet is not told of addresses made elsewhere. It sees payments to them only as far ahead as it looks:\n" +
-        strprintf("-keypool addresses in account 0 (default: %u), and %u in the others. Use an account for one purpose: addresses\n", DEFAULT_KEYPOOL_SIZE, HD_ACCOUNT_KEY_LOOKAHEAD) +
-        "that this wallet hands out of it as well would be used twice.\n" +
+        strprintf("-keypool addresses past the last one used (default: %u). Use an account for one purpose: addresses that this\n", DEFAULT_KEYPOOL_SIZE) +
+        "wallet hands out of it as well would be used twice.\n" +
         HELP_REQUIRING_PASSPHRASE,
         {
             {"hd_account", RPCArg::Type::NUM, RPCArg::Default{0}, "The account"},

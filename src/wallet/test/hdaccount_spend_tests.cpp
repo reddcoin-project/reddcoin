@@ -486,7 +486,7 @@ BOOST_AUTO_TEST_CASE(receive_gap_counts_confirmed_payments)
     LOCK(wallet->cs_wallet);
     BOOST_REQUIRE_MESSAGE(wallet->NewHDAccount("", /* force */ true, account, dest, warnings, error), error.original);
     BOOST_REQUIRE_EQUAL(account, 1U);
-    for (uint32_t index = 1; index < HD_ACCOUNT_KEY_LOOKAHEAD; ++index) {
+    for (uint32_t index = 1; index < HD_ACCOUNT_ADDRESS_GAP; ++index) {
         BOOST_REQUIRE_MESSAGE(wallet->GetNewHDAccountDestination(1, /* internal */ false, OutputType::LEGACY, "", /* force */ false, dest, warnings, error), error.original);
     }
     CMutableTransaction unconfirmed;
@@ -504,18 +504,18 @@ BOOST_AUTO_TEST_CASE(change_gap)
 {
     std::vector<CTxDestination> handed_out;
     LOCK(wallet->cs_wallet);
-    for (uint32_t i = 0; i < HD_ACCOUNT_KEY_LOOKAHEAD; ++i) {
+    for (uint32_t i = 0; i < HD_ACCOUNT_ADDRESS_GAP; ++i) {
         CTxDestination dest;
         bilingual_str error;
         BOOST_REQUIRE_MESSAGE(wallet->GetHDAccountChangeDestination(1, OutputType::BECH32, dest, error), error.original);
         handed_out.push_back(dest);
     }
-    BOOST_CHECK_EQUAL(std::set<CTxDestination>(handed_out.begin(), handed_out.end()).size(), size_t{HD_ACCOUNT_KEY_LOOKAHEAD});
+    BOOST_CHECK_EQUAL(std::set<CTxDestination>(handed_out.begin(), handed_out.end()).size(), size_t{HD_ACCOUNT_ADDRESS_GAP});
     CTxDestination again;
     bilingual_str error;
     BOOST_REQUIRE(wallet->GetHDAccountChangeDestination(1, OutputType::BECH32, again, error));
     BOOST_CHECK(again == handed_out.front());
-    BOOST_CHECK_EQUAL(Assert(wallet->GetLegacyScriptPubKeyMan())->GetHDAccounts().at(1).next_change, HD_ACCOUNT_KEY_LOOKAHEAD);
+    BOOST_CHECK_EQUAL(Assert(wallet->GetLegacyScriptPubKeyMan())->GetHDAccounts().at(1).next_change, HD_ACCOUNT_ADDRESS_GAP);
 }
 
 BOOST_AUTO_TEST_CASE(change_gap_moves_on_once_change_is_paid)
@@ -523,7 +523,7 @@ BOOST_AUTO_TEST_CASE(change_gap_moves_on_once_change_is_paid)
     CTxDestination first;
     {
         LOCK(wallet->cs_wallet);
-        for (uint32_t i = 0; i < HD_ACCOUNT_KEY_LOOKAHEAD; ++i) {
+        for (uint32_t i = 0; i < HD_ACCOUNT_ADDRESS_GAP; ++i) {
             CTxDestination dest;
             bilingual_str error;
             BOOST_REQUIRE(wallet->GetHDAccountChangeDestination(1, OutputType::BECH32, dest, error));
@@ -537,7 +537,7 @@ BOOST_AUTO_TEST_CASE(change_gap_moves_on_once_change_is_paid)
     BOOST_REQUIRE(wallet->GetHDAccountChangeDestination(1, OutputType::BECH32, next, error));
     BOOST_CHECK(next == GetDestinationForKey([&] {
         CPubKey pubkey;
-        BOOST_REQUIRE(Assert(wallet->GetLegacyScriptPubKeyMan())->GetHDAccountPubKey(1, true, HD_ACCOUNT_KEY_LOOKAHEAD, pubkey));
+        BOOST_REQUIRE(Assert(wallet->GetLegacyScriptPubKeyMan())->GetHDAccountPubKey(1, true, HD_ACCOUNT_ADDRESS_GAP, pubkey));
         return pubkey;
     }(), OutputType::BECH32));
 }
@@ -700,7 +700,7 @@ BOOST_AUTO_TEST_CASE(account_made_during_a_scan_keeps_its_keys)
     for (int load = 0; load < 2; ++load) {
         LegacyScriptPubKeyMan& spk_man = *Assert(wallet->GetLegacyScriptPubKeyMan());
         BOOST_CHECK(spk_man.GetHDAccounts().at(2).state == CHDAccount::State::ACTIVE);
-        BOOST_CHECK(spk_man.GetHDAccountExtent(2) == std::make_pair(int64_t{HD_ACCOUNT_KEY_LOOKAHEAD}, int64_t{HD_ACCOUNT_KEY_LOOKAHEAD - 1}));
+        BOOST_CHECK(spk_man.GetHDAccountExtent(2) == std::make_pair(int64_t{HD_ACCOUNT_ADDRESS_GAP}, int64_t{HD_ACCOUNT_ADDRESS_GAP - 1}));
         for (const bool internal : {false, true}) {
             CPubKey pubkey;
             BOOST_CHECK(spk_man.GetHDAccountPubKey(2, internal, 0, pubkey));
@@ -718,9 +718,9 @@ BOOST_AUTO_TEST_CASE(short_lookahead_is_refilled_at_load)
 {
     LegacyScriptPubKeyMan* spk_man = Assert(wallet->GetLegacyScriptPubKeyMan());
     WITH_LOCK(wallet->cs_wallet, spk_man->MarkUnusedAddresses(AccountScript(1, false, 5)));
-    BOOST_REQUIRE_EQUAL(spk_man->GetHDAccountExtent(1).first, int64_t{5 + HD_ACCOUNT_KEY_LOOKAHEAD});
+    BOOST_REQUIRE_EQUAL(spk_man->GetHDAccountExtent(1).first, int64_t{5 + HD_ACCOUNT_ADDRESS_GAP});
     std::vector<CPubKey> lost;
-    for (uint32_t index = HD_ACCOUNT_KEY_LOOKAHEAD + 1; index <= 5 + HD_ACCOUNT_KEY_LOOKAHEAD; ++index) {
+    for (uint32_t index = HD_ACCOUNT_ADDRESS_GAP + 1; index <= 5 + HD_ACCOUNT_ADDRESS_GAP; ++index) {
         CPubKey pubkey;
         BOOST_REQUIRE(spk_man->GetHDAccountPubKey(1, false, index, pubkey));
         lost.push_back(pubkey);
@@ -751,7 +751,7 @@ BOOST_AUTO_TEST_CASE(short_lookahead_is_refilled_at_load)
     BOOST_REQUIRE_MESSAGE(wallet, error.original);
     wallet->SyncWithHDAccountWorker();
     spk_man = Assert(wallet->GetLegacyScriptPubKeyMan());
-    BOOST_CHECK_EQUAL(spk_man->GetHDAccountExtent(1).first, int64_t{5 + HD_ACCOUNT_KEY_LOOKAHEAD});
+    BOOST_CHECK_EQUAL(spk_man->GetHDAccountExtent(1).first, int64_t{5 + HD_ACCOUNT_ADDRESS_GAP});
     for (const CPubKey& pubkey : lost) {
         BOOST_CHECK(WITH_LOCK(wallet->cs_wallet, return wallet->IsMine(GetScriptForDestination(PKHash(pubkey)))));
     }
@@ -765,10 +765,10 @@ BOOST_AUTO_TEST_CASE(short_lookahead_is_refilled_at_load)
 BOOST_AUTO_TEST_CASE(scan_owed_survives_a_relock)
 {
     LegacyScriptPubKeyMan& spk_man = *Assert(wallet->GetLegacyScriptPubKeyMan());
-    const CScript last_ahead{AccountScript(1, false, HD_ACCOUNT_KEY_LOOKAHEAD - 1)};
+    const CScript last_ahead{AccountScript(1, false, HD_ACCOUNT_ADDRESS_GAP - 1)};
     CKey key;
     CKeyMetadata meta;
-    BOOST_REQUIRE(WITH_LOCK(spk_man.cs_KeyStore, return spk_man.DeriveHDAccountKey(1, false, HD_ACCOUNT_KEY_LOOKAHEAD + 5, key, meta)));
+    BOOST_REQUIRE(WITH_LOCK(spk_man.cs_KeyStore, return spk_man.DeriveHDAccountKey(1, false, HD_ACCOUNT_ADDRESS_GAP + 5, key, meta)));
     const CScript beyond{GetScriptForDestination(PKHash(key.GetPubKey()))};
     const SecureString passphrase{"passphrase"};
     BOOST_REQUIRE(wallet->EncryptWallet(passphrase));
