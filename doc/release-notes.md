@@ -484,6 +484,12 @@ Languages include [English (default), chinese_simplified, chinese_traditional, f
     it has handed out that are unpaid. `sethdaccount hd_account ( "label"
     retired )` changes the label of an account, or retires it (no new
     address; still watched and spendable) or brings it back.
+  - `gethdaccountxpub ( hd_account )` gives the extended public key of an
+    account of a `bip44` wallet, for software that makes and watches its
+    addresses and must not be able to spend. Unlike `gethdwalletinfo` it gives
+    no seed, phrase or private key. The wallet has to be unlocked. It sees
+    payments to addresses made elsewhere only as far ahead as it looks: the
+    `-keypool` size in account 0, 20 addresses in the others.
   - `hd_account` is a new argument of `getnewaddress`, `getrawchangeaddress`,
     `getbalance` (the whole wallet when it is not given), `sendtoaddress` and
     `sendmany`, and an option of `fundrawtransaction`,
